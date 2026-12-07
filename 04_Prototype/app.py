@@ -293,7 +293,7 @@ def search_tab():
         st.session_state.pop("last", None)
         last = None
     
-    if last and last.get("source") == source
+    if last and last.get("source") == source:
         out, shown_label = last["out"], LABEL_NAMES[last["label"]]
         if last.get("filters"):
             st.caption("Additional exact filters: " + " AND ".join(f"{LABEL_NAMES[k]} = {v}" for k,v in last["filters"]))
