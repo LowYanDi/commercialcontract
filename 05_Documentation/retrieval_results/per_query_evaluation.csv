@@ -1,0 +1,127 @@
+system,category,query,n_relevant,n_returned,answered,Hit@5,P@5,R@20,MRR
+exact only,Maintenance,maintenance and support services,11,0,0.0,0.0,0.0,0.0,0.0
+exact only,Maintenance,software support contract,11,0,0.0,0.0,0.0,0.0,0.0
+exact only,License,software license agreement,6,1,1.0,0.0,0.0,0.0,0.0
+exact only,License,licensing deal for patents,6,0,0.0,0.0,0.0,0.0,0.0
+exact only,Distributor,distribution agreement,5,1,1.0,0.0,0.0,0.0,0.0
+exact only,Distributor,exclusive distributor contract,5,0,0.0,0.0,0.0,0.0,0.0
+exact only,Strategic Alliance,strategic partnership agreement,6,0,0.0,0.0,0.0,0.0,0.0
+exact only,Strategic Alliance,alliance between two companies,6,0,0.0,0.0,0.0,0.0,0.0
+exact only,Sponsorship,sponsorship deal,5,0,0.0,0.0,0.0,0.0,0.0
+exact only,Sponsorship,event sponsor contract,5,0,0.0,0.0,0.0,0.0,0.0
+exact only,Development,product development agreement,6,0,0.0,0.0,0.0,0.0,0.0
+exact only,Development,joint development contract,6,0,0.0,0.0,0.0,0.0,0.0
+exact only,Service,services agreement,3,5,1.0,1.0,0.4,0.6666666666666666,0.5
+exact only,Service,service provider contract,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Collaboration,research collaboration agreement,4,0,0.0,0.0,0.0,0.0,0.0
+exact only,Collaboration,cooperation between companies,4,0,0.0,0.0,0.0,0.0,0.0
+exact only,Co-Branding,co-branding agreement,8,7,1.0,1.0,1.0,0.875,1.0
+exact only,Co-Branding,joint branding and marketing,8,0,0.0,0.0,0.0,0.0,0.0
+exact only,Hosting,website hosting agreement,9,0,0.0,0.0,0.0,0.0,0.0
+exact only,Hosting,cloud hosting services,9,0,0.0,0.0,0.0,0.0,0.0
+exact only,Outsourcing,outsourcing agreement,5,5,1.0,1.0,1.0,1.0,1.0
+exact only,Outsourcing,outsourced services contract,5,0,0.0,0.0,0.0,0.0,0.0
+exact only,Supply,product supply contract,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Supply,supplier agreement for goods,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Intellectual Property,intellectual property agreement,3,3,1.0,1.0,1.0,1.0,1.0
+exact only,Intellectual Property,IP assignment contract,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Franchise,franchise agreement,3,4,1.0,1.0,0.75,1.0,1.0
+exact only,Franchise,franchisee contract,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Endorsement,celebrity endorsement agreement,9,1,1.0,1.0,1.0,0.1111111111111111,1.0
+exact only,Endorsement,brand ambassador contract,9,0,0.0,0.0,0.0,0.0,0.0
+exact only,Joint Venture,joint venture agreement,4,2,1.0,1.0,1.0,0.5,1.0
+exact only,Joint Venture,JV between two companies,4,0,0.0,0.0,0.0,0.0,0.0
+exact only,Agency,agency agreement,3,3,1.0,1.0,1.0,1.0,1.0
+exact only,Agency,sales agent contract,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Transportation,transportation contract,1,1,1.0,1.0,1.0,1.0,1.0
+exact only,Transportation,freight shipping agreement,1,0,0.0,0.0,0.0,0.0,0.0
+exact only,Reseller,reseller agreement,4,4,1.0,1.0,1.0,1.0,1.0
+exact only,Reseller,authorized resale of products,4,0,0.0,0.0,0.0,0.0,0.0
+exact only,Promotion,promotion agreement,3,3,1.0,1.0,1.0,1.0,1.0
+exact only,Promotion,promotional services contract,3,0,0.0,0.0,0.0,0.0,0.0
+exact only,Consulting,consulting agreement,1,1,1.0,1.0,1.0,1.0,1.0
+exact only,Consulting,consultant services contract,1,0,0.0,0.0,0.0,0.0,0.0
+semantic only,Maintenance,maintenance and support services,11,5,1.0,1.0,1.0,0.45454545454545453,1.0
+semantic only,Maintenance,software support contract,11,5,1.0,1.0,0.6,0.2727272727272727,1.0
+semantic only,License,software license agreement,6,9,1.0,1.0,0.8,0.8333333333333334,0.5
+semantic only,License,licensing deal for patents,6,11,1.0,1.0,0.2,0.8333333333333334,1.0
+semantic only,Distributor,distribution agreement,5,10,1.0,1.0,0.2,0.8,0.2
+semantic only,Distributor,exclusive distributor contract,5,10,1.0,1.0,1.0,1.0,1.0
+semantic only,Strategic Alliance,strategic partnership agreement,6,12,1.0,1.0,1.0,1.0,1.0
+semantic only,Strategic Alliance,alliance between two companies,6,14,1.0,1.0,1.0,1.0,1.0
+semantic only,Sponsorship,sponsorship deal,5,12,1.0,1.0,0.8,0.8,1.0
+semantic only,Sponsorship,event sponsor contract,5,12,1.0,1.0,0.8,0.8,1.0
+semantic only,Development,product development agreement,6,9,1.0,1.0,0.8,0.6666666666666666,1.0
+semantic only,Development,joint development contract,6,8,1.0,1.0,0.4,0.5,1.0
+semantic only,Service,services agreement,3,5,1.0,1.0,0.6,1.0,1.0
+semantic only,Service,service provider contract,3,5,1.0,1.0,0.4,0.6666666666666666,1.0
+semantic only,Collaboration,research collaboration agreement,4,9,1.0,1.0,0.6,0.75,1.0
+semantic only,Collaboration,cooperation between companies,4,11,1.0,1.0,0.6,1.0,1.0
+semantic only,Co-Branding,co-branding agreement,8,7,1.0,1.0,1.0,0.875,1.0
+semantic only,Co-Branding,joint branding and marketing,8,7,1.0,1.0,1.0,0.875,1.0
+semantic only,Hosting,website hosting agreement,9,7,1.0,1.0,1.0,0.7777777777777778,1.0
+semantic only,Hosting,cloud hosting services,9,7,1.0,1.0,1.0,0.7777777777777778,1.0
+semantic only,Outsourcing,outsourcing agreement,5,8,1.0,1.0,1.0,1.0,1.0
+semantic only,Outsourcing,outsourced services contract,5,7,1.0,1.0,1.0,1.0,1.0
+semantic only,Supply,product supply contract,3,9,1.0,1.0,0.4,1.0,1.0
+semantic only,Supply,supplier agreement for goods,3,10,1.0,1.0,0.4,1.0,1.0
+semantic only,Intellectual Property,intellectual property agreement,3,9,1.0,1.0,0.6,1.0,1.0
+semantic only,Intellectual Property,IP assignment contract,3,2,1.0,0.0,0.0,0.0,0.0
+semantic only,Franchise,franchise agreement,3,7,1.0,1.0,0.6,1.0,1.0
+semantic only,Franchise,franchisee contract,3,6,1.0,1.0,0.6,1.0,1.0
+semantic only,Endorsement,celebrity endorsement agreement,9,11,1.0,1.0,1.0,0.8888888888888888,1.0
+semantic only,Endorsement,brand ambassador contract,9,7,1.0,1.0,0.2,0.2222222222222222,0.2
+semantic only,Joint Venture,joint venture agreement,4,13,1.0,1.0,0.6,0.75,1.0
+semantic only,Joint Venture,JV between two companies,4,2,1.0,1.0,1.0,0.5,1.0
+semantic only,Agency,agency agreement,3,9,1.0,1.0,0.6,1.0,1.0
+semantic only,Agency,sales agent contract,3,11,1.0,1.0,0.6,1.0,0.5
+semantic only,Transportation,transportation contract,1,6,1.0,1.0,0.2,1.0,1.0
+semantic only,Transportation,freight shipping agreement,1,9,1.0,0.0,0.0,1.0,0.14285714285714285
+semantic only,Reseller,reseller agreement,4,9,1.0,1.0,0.6,1.0,1.0
+semantic only,Reseller,authorized resale of products,4,10,1.0,0.0,0.0,0.5,0.16666666666666666
+semantic only,Promotion,promotion agreement,3,11,1.0,1.0,0.6,1.0,1.0
+semantic only,Promotion,promotional services contract,3,6,1.0,1.0,0.6,1.0,1.0
+semantic only,Consulting,consulting agreement,1,7,1.0,1.0,0.2,1.0,1.0
+semantic only,Consulting,consultant services contract,1,5,1.0,1.0,0.2,1.0,1.0
+hybrid (ours),Maintenance,maintenance and support services,11,5,1.0,1.0,1.0,0.45454545454545453,1.0
+hybrid (ours),Maintenance,software support contract,11,5,1.0,1.0,0.6,0.2727272727272727,1.0
+hybrid (ours),License,software license agreement,6,1,1.0,0.0,0.0,0.0,0.0
+hybrid (ours),License,licensing deal for patents,6,11,1.0,1.0,0.2,0.8333333333333334,1.0
+hybrid (ours),Distributor,distribution agreement,5,1,1.0,0.0,0.0,0.0,0.0
+hybrid (ours),Distributor,exclusive distributor contract,5,10,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Strategic Alliance,strategic partnership agreement,6,12,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Strategic Alliance,alliance between two companies,6,14,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Sponsorship,sponsorship deal,5,12,1.0,1.0,0.8,0.8,1.0
+hybrid (ours),Sponsorship,event sponsor contract,5,12,1.0,1.0,0.8,0.8,1.0
+hybrid (ours),Development,product development agreement,6,9,1.0,1.0,0.8,0.6666666666666666,1.0
+hybrid (ours),Development,joint development contract,6,8,1.0,1.0,0.4,0.5,1.0
+hybrid (ours),Service,services agreement,3,5,1.0,1.0,0.4,0.6666666666666666,0.5
+hybrid (ours),Service,service provider contract,3,5,1.0,1.0,0.4,0.6666666666666666,1.0
+hybrid (ours),Collaboration,research collaboration agreement,4,9,1.0,1.0,0.6,0.75,1.0
+hybrid (ours),Collaboration,cooperation between companies,4,11,1.0,1.0,0.6,1.0,1.0
+hybrid (ours),Co-Branding,co-branding agreement,8,7,1.0,1.0,1.0,0.875,1.0
+hybrid (ours),Co-Branding,joint branding and marketing,8,7,1.0,1.0,1.0,0.875,1.0
+hybrid (ours),Hosting,website hosting agreement,9,7,1.0,1.0,1.0,0.7777777777777778,1.0
+hybrid (ours),Hosting,cloud hosting services,9,7,1.0,1.0,1.0,0.7777777777777778,1.0
+hybrid (ours),Outsourcing,outsourcing agreement,5,5,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Outsourcing,outsourced services contract,5,7,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Supply,product supply contract,3,9,1.0,1.0,0.4,1.0,1.0
+hybrid (ours),Supply,supplier agreement for goods,3,10,1.0,1.0,0.4,1.0,1.0
+hybrid (ours),Intellectual Property,intellectual property agreement,3,3,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Intellectual Property,IP assignment contract,3,2,1.0,0.0,0.0,0.0,0.0
+hybrid (ours),Franchise,franchise agreement,3,4,1.0,1.0,0.75,1.0,1.0
+hybrid (ours),Franchise,franchisee contract,3,6,1.0,1.0,0.6,1.0,1.0
+hybrid (ours),Endorsement,celebrity endorsement agreement,9,1,1.0,1.0,1.0,0.1111111111111111,1.0
+hybrid (ours),Endorsement,brand ambassador contract,9,7,1.0,1.0,0.2,0.2222222222222222,0.2
+hybrid (ours),Joint Venture,joint venture agreement,4,2,1.0,1.0,1.0,0.5,1.0
+hybrid (ours),Joint Venture,JV between two companies,4,2,1.0,1.0,1.0,0.5,1.0
+hybrid (ours),Agency,agency agreement,3,3,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Agency,sales agent contract,3,11,1.0,1.0,0.6,1.0,0.5
+hybrid (ours),Transportation,transportation contract,1,1,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Transportation,freight shipping agreement,1,9,1.0,0.0,0.0,1.0,0.14285714285714285
+hybrid (ours),Reseller,reseller agreement,4,4,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Reseller,authorized resale of products,4,10,1.0,0.0,0.0,0.5,0.16666666666666666
+hybrid (ours),Promotion,promotion agreement,3,3,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Promotion,promotional services contract,3,6,1.0,1.0,0.6,1.0,1.0
+hybrid (ours),Consulting,consulting agreement,1,1,1.0,1.0,1.0,1.0,1.0
+hybrid (ours),Consulting,consultant services contract,1,5,1.0,1.0,0.2,1.0,1.0

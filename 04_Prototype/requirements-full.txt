@@ -1,0 +1,5 @@
+# Full installation: search + upload (NER model). Use locally or in Colab.
+-r requirements.txt
+gliner
+protobuf
+tiktoken

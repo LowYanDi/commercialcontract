@@ -1,0 +1,12 @@
+{
+    "total_documents": 509,
+    "total_pages": 9344,
+    "total_chunks": 46443,
+    "chunk_size_words": 120,
+    "overlap_words": 30,
+    "development_chunks": 36518,
+    "evaluation_chunks": 9925,
+    "average_chunks_per_document": 91.24,
+    "offset_errors": 0,
+    "coverage_errors": 0
+}

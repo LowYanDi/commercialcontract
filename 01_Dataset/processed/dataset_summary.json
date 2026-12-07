@@ -1,0 +1,11 @@
+{
+    "dataset": "CUAD v1",
+    "original_contracts": 510,
+    "filename_corrections": 10,
+    "empty_documents": 0,
+    "duplicate_documents": 1,
+    "final_contracts": 509,
+    "development_contracts": 407,
+    "evaluation_contracts": 102,
+    "random_seed": 42
+}

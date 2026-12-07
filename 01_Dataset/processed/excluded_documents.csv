@@ -1,0 +1,2 @@
+match_key,filename,pdf_path,txt_path,annotation_row,filename_corrected,character_count,text_hash
+"adurobiotech,inc_06_02_2020-ex-10.7-consulting agreement(1)","ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT(1).PDF","01_Dataset/raw/CUAD_v1/full_contract_pdf/Part_II/Consulting Agreements/ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT(1).PDF","01_Dataset/raw/CUAD_v1/full_contract_txt/ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT(1).txt",179,False,12020,0f0a785227dee5c8e7f29c63a601c54cc834757195b208e152207fad4615e1bb

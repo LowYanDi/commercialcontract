@@ -1,0 +1,23 @@
+{
+  "model": "urchade/gliner_medium-v2.1",
+  "pipeline": "Contract-Specific Hybrid GLiNER v3",
+  "total_documents": 509,
+  "total_extracted_entities": 2416,
+  "avg_entities_per_document": 4.75,
+  "entity_counts_by_label": {
+    "AGREEMENT_TYPE": 504,
+    "CONTRACT_PARTY": 1056,
+    "AGREEMENT_DATE": 439,
+    "JURISDICTION": 417
+  },
+  "document_coverage_by_label": {
+    "AGREEMENT_TYPE": "504/509 (99.0%)",
+    "CONTRACT_PARTY": "496/509 (97.4%)",
+    "AGREEMENT_DATE": "439/509 (86.2%)",
+    "JURISDICTION": "417/509 (81.9%)"
+  },
+  "offset_verified": 2416,
+  "offset_errors": 0,
+  "runtime_seconds": 113.98,
+  "avg_seconds_per_document": 0.224
+}

@@ -1,0 +1,8 @@
+Model,Split,Macro Strict F1,Macro Relaxed F1
+spaCy (en_core_web_sm),Dev-30,0.0497,0.059
+BERT-NER (dslim/bert-base-NER),Dev-30,0.0308,0.0372
+GLiNER Raw Full-Document,Dev-30,0.1263,0.143
+Hybrid GLiNER v1,Dev-30,0.6781,0.7801
+Hybrid GLiNER v2 (Refined),Dev-30,0.7041,0.811
+Hybrid GLiNER v3 (1-to-1 Clean),Dev-30,0.7107,0.8169
+Hybrid GLiNER v3 (Final),Dev-407,0.7487,0.8208

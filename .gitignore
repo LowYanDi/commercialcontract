@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Created while the app runs (uploaded contracts)
+uploads/
+
+# Large working files that the app does not need
+01_Dataset/raw/CUAD_v1/CUAD_v1.json
+01_Dataset/raw/CUAD_v1/full_contract_txt/
+01_Dataset/processed/chunks.jsonl
+01_Dataset/processed/documents.jsonl
+01_Dataset/processed/extracted_entities.jsonl
+01_Dataset/processed/ocr_tests/
+01_Dataset/processed/highlighting_tests/
+
+# The report contains student photos and signatures
+05_Documentation/*.docx
