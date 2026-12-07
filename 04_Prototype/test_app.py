@@ -41,8 +41,8 @@ def no_error(at):
 
 at = new_app()
 check("App starts without errors", no_error(at))
-check("Default source is the NER model", at.radio[0].value == "ner_model", str(at.radio[0].value))
-check("NER source offers the 4 NER labels", len(at.selectbox[0].options) == 4, str(len(at.selectbox[0].options)))
+check("Default source is the NER model", at.radio[1].value == "ner_model", str(at.radio[1].value))
+check("NER source offers 4 labels plus all-entity and full-text search", len(at.selectbox[0].options) == 6, str(len(at.selectbox[0].options)))
 
 at = search(at, "AGREEMENT_TYPE", "supply agreement")
 check("Exact search: agreement type 'supply agreement'",
@@ -62,12 +62,12 @@ at = search(at, "AGREEMENT_TYPE", "   ")
 check("Blank query shows a warning", no_error(at) and any("type something" in w.value for w in at.warning))
 
 at = search(at, "CONTRACT_PARTY", "escrow")
-at.toggle[0].set_value(True).run()
+next(t for t in at.toggle if t.label == "Show highlighted PDF pages").set_value(True).run()
 captions = [c.value for c in at.caption if "NER offsets" in c.value]
 check("Offset-based PDF highlighting", no_error(at) and bool(captions), captions[0] if captions else "no caption")
 
-at.radio[0].set_value("cuad_reference").run()
-check("Switch to CUAD reference entities (7 labels)", no_error(at) and len(at.selectbox[0].options) == 7)
+at.radio[1].set_value("cuad_reference").run()
+check("Switch to CUAD reference entities (7 labels plus 2 search modes)", no_error(at) and len(at.selectbox[0].options) == 9)
 
 if WITH_SEMANTIC:
     at = new_app()

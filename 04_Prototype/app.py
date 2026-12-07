@@ -9,15 +9,16 @@ Settings (environment variables, optional):
     DMS_DB    path to contracts.db            (default: contracts.db next to this file)
     DMS_ROOT  project folder with 01_Dataset  (default: parent of this file's folder)
 
-Two tabs:
-    Search contracts    exact entity search, semantic fallback, highlighted PDF pages
-    Upload a contract   add a new PDF: text extraction (OCR if needed) -> NER -> database
-                        (needs gliner + torch and ner.py; hidden with a note on a search-only deployment)
+Four views: search, upload, document management and live collection statistics.
+Uploads require GLiNER and PyTorch; deletion requires DMS_DELETE_PASSWORD.
 
 Needs: streamlit, pandas, pymupdf, sentence-transformers (see requirements.txt;
        requirements-full.txt adds gliner for uploads).
 """
 import importlib.util
+import hmac
+import threading
+from contextlib import closing
 import os
 import sqlite3
 import unicodedata
@@ -28,6 +29,8 @@ import pymupdf
 import streamlit as st
 
 from search import LABELS, ContractSearch
+from refined_search import ALL, TEXT, run_search
+from management import stats, browse, delete_uploaded, original_path
 
 try:                                   # Member 1's offset-based highlighter (same folder)
     from highlighting import highlight_pdf
@@ -39,6 +42,8 @@ ROOT = Path(os.environ.get("DMS_ROOT", HERE.parent))
 DB_PATH = os.environ.get("DMS_DB", str(HERE / "contracts.db"))
 
 LABEL_NAMES = {
+    ALL: "All entity categories",
+    TEXT: "Full document text",
     "AGREEMENT_TYPE": "Agreement type",
     "CONTRACT_PARTY": "Contract party",
     "AGREEMENT_DATE": "Agreement date",
@@ -92,13 +97,19 @@ def get_engine(db_path, source):
     return ContractSearch(db_path, source=source)
 
 
-@st.cache_resource(show_spinner="Loading the NER model (first use only, this can take a few minutes)...")
+@st.cache_resource(show_spinner=False)
+def mutation_lock():
+    # Serialise uploads/deletions across sessions in this app process.
+    return threading.RLock()
+
+
+@st.cache_resource(show_spinner=False)
 def get_ner():
     import ner
     return ner.get_ner_engine()
 
 
-@st.cache_data(show_spinner=False, max_entries=64)
+@st.cache_data(show_spinner=False, max_entries=12)
 def highlight_pages(pdf_path, terms, max_pages=3):
     """Render PDF pages that contain any of `terms`, with the matches highlighted.
     Returns [(page_number, png_bytes, n_hits), ...]."""
@@ -119,7 +130,7 @@ def highlight_pages(pdf_path, terms, max_pages=3):
     return pages
 
 
-@st.cache_data(show_spinner=False, max_entries=24)
+@st.cache_data(show_spinner=False, max_entries=6)
 def offset_highlight(db_path, pdf_path, document_id, ents, max_pages=3):
     """Highlight entities at their exact NER offsets (page_number, start, end) with highlighting.py.
     ents: tuple of (label, page_number, start, end, is_match). Returns (pdf_bytes, n_ok, n_failed, images)."""
@@ -138,14 +149,15 @@ def offset_highlight(db_path, pdf_path, document_id, ents, max_pages=3):
     return pdf_bytes, n_ok, len(errors), images
 
 
-def entity_offsets(engine, document_id, label, matched_texts, include_others):
+def entity_offsets(engine, document_id, label, matched_texts, include_others, matched_pairs=()):
     """NER entities of this document with offsets: the matched ones, optionally all the others too."""
     rows = engine.con.execute(
         "SELECT label, text, page_number, start_char, end_char FROM entities "
         "WHERE document_id = ? AND source = 'ner_model' AND page_number IS NOT NULL", (document_id,)).fetchall()
     out = []
     for r in rows:
-        is_match = r["label"] == label and r["text"] in matched_texts
+        is_match = ((r["label"], r["text"]) in matched_pairs if label == ALL
+                    else r["label"] == label and r["text"] in matched_texts)
         if is_match or include_others:
             out.append((r["label"], r["page_number"], r["start_char"], r["end_char"], is_match))
     return tuple(out)
@@ -161,14 +173,16 @@ def doc_entities(engine, document_id):
 
 def doc_info(engine, document_id):
     return engine.con.execute(
-        "SELECT filename, pdf_path, n_pages, split FROM documents WHERE document_id = ?", (document_id,)
+        "SELECT document_id, filename, pdf_path, n_pages, split FROM documents WHERE document_id = ?", (document_id,)
     ).fetchone()
 
 
 # ------------------------------------------------------------------ result rendering
 def render_result(engine, r, rank, label):
     info = doc_info(engine, r["document_id"])
-    tag = "EXACT" if r["match_type"] == "exact" else f"SIMILAR {r['score']:.2f}"
+    if info is None:
+        return  # another session may have removed an uploaded contract
+    tag = ("TEXT MATCH" if r["match_type"] == "text" else "EXACT" if r["match_type"] == "exact" else f"SIMILAR {r['score']:.2f}")
     title = f"{rank}. {r['document_id']}  |  {', '.join(r['matched'])}  |  {tag}"
 
     with st.expander(title, expanded=(rank == 1)):
@@ -177,23 +191,34 @@ def render_result(engine, r, rank, label):
             st.markdown(f"**File:** {info['filename']}")
             st.markdown(f"**Pages:** {info['n_pages']}  |  **Split:** {info['split']}")
             st.markdown(f"**Matched value:** {', '.join(r['matched'])}")
+            for matched_label, value in r.get("matched_pairs", []):
+                st.text(f"{LABEL_NAMES.get(matched_label, matched_label)}: {value}")
+            for page, snippet in r.get("hits", []):
+                st.caption(f"Page {page}: …{snippet}…")
             pdf_file = find_pdf(info["pdf_path"])
-            if pdf_file.exists():
-                st.download_button("Download original PDF", pdf_file.read_bytes(),
-                                   file_name=pdf_file.name, mime="application/pdf",
-                                   key=f"dl_{r['document_id']}")
+            if pdf_file.is_file():
+                if st.toggle("Prepare PDF downloads", key=f"prepare_{r['document_id']}"):
+                    original = original_path(ROOT, info) if info["split"] == "uploaded" else pdf_file
+                    if original.is_file():
+                        st.download_button("Download original PDF", original.read_bytes(),
+                                           file_name=Path(info["filename"]).name, mime="application/pdf",
+                                           key=f"dl_{r['document_id']}")
+                    if original != pdf_file:
+                        st.download_button("Download searchable PDF", pdf_file.read_bytes(),
+                                           file_name=pdf_file.name, mime="application/pdf",
+                                           key=f"ocr_{r['document_id']}")
             else:
                 st.warning("PDF not found in the project folder.")
         with right:
             st.dataframe(doc_entities(engine, r["document_id"]), hide_index=True)
 
         if pdf_file.exists() and st.toggle("Show highlighted PDF pages", key=f"hl_{r['document_id']}"):
-            use_offsets = highlight_pdf is not None and engine.source == "ner_model"
-            ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), False) if use_offsets else ()
+            use_offsets = label != TEXT and highlight_pdf is not None and engine.source == "ner_model"
+            ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), False, r.get("matched_pairs", ())) if use_offsets else ()
             if ents:
                 also = st.checkbox("Also highlight the other extracted entities", key=f"all_{r['document_id']}")
                 if also:
-                    ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), True)
+                    ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), True, r.get("matched_pairs", ()))
                 with st.spinner("Rendering..."):
                     pdf_bytes, n_ok, n_failed, images = offset_highlight(
                         DB_PATH, str(pdf_file), r["document_id"], ents)
@@ -219,7 +244,8 @@ def render_result(engine, r, rank, label):
 
 # ------------------------------------------------------------------ search tab
 def search_tab():
-    sources = [r[0] for r in sqlite3.connect(DB_PATH).execute("SELECT DISTINCT source FROM entities")]
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        sources = [r[0] for r in con.execute("SELECT DISTINCT source FROM entities")]
     SOURCE_NAMES = {"ner_model": "NER model predictions (the system)",
                     "cuad_reference": "CUAD human labels (reference)"}
     default_source = "ner_model" if "ner_model" in sources else sources[0]
@@ -233,9 +259,17 @@ def search_tab():
 
     with st.form("search_form"):
         c1, c2, c3 = st.columns([2, 4, 2])
-        label = c1.selectbox("Search by", labels, format_func=lambda x: LABEL_NAMES[x])
+        label = c1.selectbox("Search by", labels + [ALL, TEXT], format_func=lambda x: LABEL_NAMES[x])
         query = c2.text_input("Search query", placeholder="e.g. product supply contract")
         split = c3.selectbox("Contracts", splits)
+        with st.expander("Additional entity filters (optional, all must match)"):
+            filters = []
+            for i in range(2):
+                a, b = st.columns([2, 3])
+                flabel = a.selectbox(f"Filter {i+1} category", [None] + labels, format_func=lambda x: LABEL_NAMES[x] if x else "None", key=f"filter_label_{i}")
+                fvalue = b.text_input(f"Filter {i+1} value", key=f"filter_value_{i}")
+                if flabel and fvalue.strip():
+                    filters.append((flabel, fvalue))
         max_docs = st.slider("Maximum results to show", 5, 50, 15, step=5)
         submitted = st.form_submit_button("Search", type="primary")
     st.caption("Hints: " + "  |  ".join(f"{LABEL_NAMES[k]}: {HINTS[k]}" for k in labels))
@@ -243,27 +277,33 @@ def search_tab():
     if submitted and query.strip():
         use_split = None if split == "all" else split
         try:
-            out = engine.search(label, query, split=use_split, max_docs=max_docs)
+            out = run_search(engine, label, query, split=use_split, max_docs=max_docs, filters=filters)
         except Exception as exc:                         # e.g. the embedding model could not be loaded
             st.warning(f"The similarity model is not available ({type(exc).__name__}). "
                        "Showing exact matches only.")
-            out = engine.search(label, query, split=use_split, max_docs=max_docs, use_semantic=False)
-        st.session_state["last"] = {"label": label, "query": query, "split": split, "source": source, "out": out}
+            out = run_search(engine, label, query, split=use_split, max_docs=max_docs, filters=filters, use_semantic=False)
+        st.session_state["last"] = {"label": label, "query": query, "split": split, "source": source, "out": out, "filters": filters}
     elif submitted:
+        st.session_state.pop("last", None)
         st.warning("Please type something to search for.")
 
     last = st.session_state.get("last")
     if last and last.get("source") == source:
         out, shown_label = last["out"], LABEL_NAMES[last["label"]]
-        if out["mode"] == "EXACT":
-            st.success(f"Exact match: {len(out['results'])} contract(s) with {shown_label.lower()} "
-                       f"matching '{last['query']}'.")
+        if last.get("filters"):
+            st.caption("Additional exact filters: " + " AND ".join(f"{LABEL_NAMES[k]} = {v}" for k,v in last["filters"]))
+        if out["mode"] == "TEXT":
+            st.success(f"Full-text match: {out['total']} contract(s) containing '{last['query']}'. Showing {len(out['results'])}.")
+        elif out["mode"] == "EXACT":
+            st.success(f"Exact match: {out['total']} contract(s) with {shown_label.lower()} "
+                       f"matching '{last['query']}'. Showing {len(out['results'])}.")
         elif out["mode"] == "SIMILAR":
             st.warning(f"No exact match for '{last['query']}'. Showing similar {shown_label.lower()} values:")
-            st.table(pd.DataFrame(out["similar_values"], columns=["Similar value", "Similarity", "Contracts"])
+            columns = (["Category", "Similar value", "Similarity", "Contracts"] if last["label"] == ALL else ["Similar value", "Similarity", "Contracts"])
+            st.table(pd.DataFrame(out["similar_values"], columns=columns)
                      .assign(Similarity=lambda d: d["Similarity"].round(2)))
         else:
-            st.error(f"No exact or similar {shown_label.lower()} found for '{last['query']}'.")
+            st.error(f"No matching {shown_label.lower()} found for '{last['query']}' with the selected filters.")
 
         for rank, r in enumerate(out["results"], start=1):
             render_result(engine, r, rank, last["label"])
@@ -280,18 +320,23 @@ def upload_tab():
                 "Run the app locally or in Colab (pip install -r requirements-full.txt) to upload contracts.")
         return
 
-    file = st.file_uploader("Upload a commercial contract (PDF)", type=["pdf"])
+    file = st.file_uploader("Upload a commercial contract (PDF)", type=["pdf"],
+                            key="contract_pdf", on_change=reset_upload_result)
     use_ocr = st.checkbox("Use OCR for pages without extractable text (needs Tesseract)", value=True)
     if st.button("Process and add to database", type="primary", disabled=file is None):
         from ingest import ingest_pdf
         with st.status("Processing the contract...", expanded=True) as status:
             try:
-                ner_engine = get_ner()
-                result = ingest_pdf(DB_PATH, ROOT, file.getvalue(), file.name,
-                                    extract_entities=ner_engine.extract_from_document,
-                                    use_ocr=use_ocr, progress=st.write)
+                def extract(document):
+                    status.write("Loading NER model if needed and extracting entities…")
+                    return get_ner().extract_from_document(document)
+                with mutation_lock():
+                    result = ingest_pdf(DB_PATH, ROOT, file.getvalue(), file.name,
+                                        extract_entities=extract,
+                                        use_ocr=use_ocr, progress=status.write)
+                    if result["status"] == "added":
+                        refresh_document_views()
                 status.update(label="Done", state="complete")
-                get_engine.clear()                       # new documents: reopen the search engines
                 st.session_state["upload_result"] = result
             except Exception as exc:
                 status.update(label="Failed", state="error")
@@ -299,7 +344,7 @@ def upload_tab():
                 st.session_state.pop("upload_result", None)
 
     result = st.session_state.get("upload_result")
-    if not result:
+    if file is None or not result:
         return
     if result["status"] == "duplicate":
         st.warning(f"This contract is already in the database as {result['document_id']}.")
@@ -325,17 +370,132 @@ def upload_tab():
                                file_name=f"{result['document_id']}_highlighted.pdf", mime="application/pdf")
 
 
+# ------------------------------------------------------------------ management and dashboard
+
+def reset_upload_result():
+    st.session_state.pop("upload_result", None)
+
+
+def refresh_document_views():
+    # Invalidate data-derived caches only; keep the NER model cached.
+    for source in ("ner_model", "cuad_reference", None):
+        get_engine(DB_PATH, source).clear_cache()
+    offset_highlight.clear()
+    highlight_pages.clear()
+    st.session_state.pop("last", None)
+
+
+def delete_password():
+    password = os.environ.get("DMS_DELETE_PASSWORD", "")
+    if not password:
+        try:
+            password = st.secrets.get("DMS_DELETE_PASSWORD", "")
+        except FileNotFoundError:
+            pass
+    return str(password)
+
+
+def manage_tab():
+    st.subheader("Manage contracts")
+    st.caption("Browse the original CUAD collection and newly uploaded PDFs. Only uploaded records can be removed.")
+    if msg := st.session_state.pop("manage_message", None):
+        st.success(msg)
+    if warnings := st.session_state.pop("manage_warnings", None):
+        for warning in warnings:
+            st.warning(warning)
+    a,b = st.columns([1,3])
+    scope = a.selectbox("Collection", ["all","existing","uploaded"], format_func=lambda x: {"all":"All contracts","existing":"Original CUAD contracts","uploaded":"Uploaded contracts"}[x], key="manage_scope")
+    keyword = b.text_input("Filter by document ID or filename", key="manage_query")
+    rows = browse(DB_PATH, scope, keyword)
+    st.caption(f"{len(rows)} contract(s)")
+    if not rows:
+        st.info("No contracts match the selected filters.")
+        return
+    st.dataframe(pd.DataFrame(rows)[["document_id","filename","split","n_pages"]], hide_index=True, height=240)
+    ids = {r["document_id"]: r for r in rows}
+    if st.session_state.get("manage_selected") not in ids:
+        st.session_state["manage_selected"] = None
+    selected = st.selectbox("View contract", [None] + list(ids), format_func=lambda x: f"{x} — {ids[x]['filename']}" if x else "Select a contract", key="manage_selected")
+    if not selected:
+        return
+    r = ids[selected]
+    st.markdown(f"**{r['filename']}**")
+    st.caption(f"{selected} | {r['split']} | {r['n_pages']} pages")
+    engine = get_engine(DB_PATH, "ner_model")
+    st.dataframe(doc_entities(engine, selected), hide_index=True)
+    pdf = find_pdf(r["pdf_path"])
+    # Only read PDF bytes when a user opens the preview/download section.
+    if st.toggle("Show PDF preview and download", key=f"manage_preview_{selected}"):
+        original = original_path(ROOT, r) if r["split"] == "uploaded" else pdf
+        if original.is_file():
+            st.download_button("Download original PDF", original.read_bytes(), file_name=Path(r["filename"]).name, mime="application/pdf", key=f"manage_download_{selected}")
+        if pdf.is_file():
+            if original != pdf:
+                st.download_button("Download searchable PDF", pdf.read_bytes(), file_name=pdf.name, mime="application/pdf", key=f"manage_ocr_{selected}")
+            with pymupdf.open(pdf) as doc:
+                if len(doc):
+                    st.image(doc[0].get_pixmap(dpi=90).tobytes("png"), caption="First page preview")
+    if r["split"] != "uploaded":
+        st.caption("Original dataset record — protected from deletion.")
+        return
+    configured = delete_password()
+    if not configured:
+        st.info("Deletion is disabled until an administrator configures DMS_DELETE_PASSWORD.")
+        return
+    with st.expander("Delete uploaded contract"):
+        st.warning("This permanently removes the uploaded record, its pages, entities and PDF copies from this deployment.")
+        password = st.text_input("Administrator password", type="password", key=f"delete_password_{selected}")
+        confirm = st.checkbox(f"I confirm deletion of {selected}", key=f"confirm_delete_{selected}")
+        if st.button("Delete contract", disabled=not confirm, key=f"delete_{selected}"):
+            if not hmac.compare_digest(password.encode(), configured.encode()):
+                st.error("Incorrect administrator password.")
+            else:
+                try:
+                    with mutation_lock():
+                        warnings = delete_uploaded(DB_PATH, ROOT, selected)
+                        reset_upload_result()
+                        refresh_document_views()
+                    st.session_state["manage_message"] = f"Deleted {selected}."
+                    st.session_state["manage_warnings"] = warnings
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Deletion could not be completed: {exc}")
+
+
+def dashboard_tab():
+    st.subheader("Collection overview")
+    data = stats(DB_PATH)
+    a,b,c,d = st.columns(4)
+    a.metric("Total contracts", data["total"])
+    b.metric("Uploaded contracts", data["uploaded"])
+    c.metric("PDF pages", data["pages"])
+    d.metric("NER predictions", data["entities"])
+    st.caption("Live SQLite counts. NER predictions exclude CUAD reference annotations.")
+    a,b = st.columns(2)
+    with a:
+        st.markdown("**Contracts by collection**")
+        st.bar_chart(pd.DataFrame(data["by_split"], columns=["Collection","Contracts"]).set_index("Collection"))
+    with b:
+        st.markdown("**Extracted entities by category**")
+        st.bar_chart(pd.DataFrame([(LABEL_NAMES.get(k,k),v) for k,v in data["by_label"]], columns=["Category","Entities"]).set_index("Category"))
+    st.info("Cloud uploads are stored in the app's local filesystem and may be lost on redeployment. Use test documents only.")
+
+
 # ------------------------------------------------------------------ page
 st.title("Intelligent Commercial Contract & Agreement Management System")
-st.caption("Exact entity search first. If nothing matches exactly, semantic similarity finds related contracts.")
+st.caption("Entity search, full-text retrieval, PDF highlighting and contract management.")
 
 if not Path(DB_PATH).exists():
-    st.error(f"Database not found: {DB_PATH}. Run the notebook (Part A) to create contracts.db, "
-             "or set the DMS_DB environment variable.")
+    st.error(f"Database not found: {DB_PATH}. Run the notebook (Part A) to create contracts.db, or set DMS_DB.")
     st.stop()
 
-tab_search, tab_upload = st.tabs(["Search contracts", "Upload a contract"])
-with tab_search:
+# Radio navigation renders only the active view, unlike tabs which execute all contents.
+view = st.radio("Navigation", ["Search contracts", "Upload a contract", "Manage contracts", "Dashboard"], horizontal=True, label_visibility="collapsed", key="navigation")
+if view == "Search contracts":
     search_tab()
-with tab_upload:
+elif view == "Upload a contract":
     upload_tab()
+elif view == "Manage contracts":
+    manage_tab()
+else:
+    dashboard_tab()
