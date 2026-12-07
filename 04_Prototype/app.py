@@ -131,16 +131,17 @@ def highlight_pages(pdf_path, terms, max_pages=3):
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
-def offset_highlight(db_path, pdf_path, document_id, ents, max_pages=3):
+def offset_highlight(db_path, pdf_path, document_id, ents, max_pages=3, preview_pages=None):
     """Highlight entities at their exact NER offsets (page_number, start, end) with highlighting.py.
     ents: tuple of (label, page_number, start, end, is_match). Returns (pdf_bytes, n_ok, n_failed, images)."""
-    con = get_engine(db_path, None).con
-    texts = {p: t for p, t in con.execute("SELECT page_number, text FROM pages WHERE document_id = ?",
-                                          (document_id,))}
+    with closing(sqlite3.connect(db_path)) as con:
+        texts = dict(con.execute("SELECT page_number, text FROM pages WHERE document_id = ?", (document_id,)))
     entities = [{"label": l, "text": texts[p][st_:en], "page_number": p, "start": st_, "end": en}
                 for l, p, st_, en, _ in ents if p in texts]       # text = the exact slice, as the module checks
     pdf_bytes, n_ok, errors = highlight_pdf(pdf_path, entities, texts)
-    focus = sorted({p for _, p, _, _, m in ents if m}) or sorted({p for _, p, _, _, _ in ents})
+    matched_pages = sorted({p for _, p, _, _, m in ents if m})
+    other_pages = sorted({p for _, p, _, _, _ in ents} - set(matched_pages))
+    focus = matched_pages + other_pages if preview_pages is None else list(preview_pages)
     images = []
     if n_ok:
         with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
@@ -149,32 +150,40 @@ def offset_highlight(db_path, pdf_path, document_id, ents, max_pages=3):
     return pdf_bytes, n_ok, len(errors), images
 
 
-def entity_offsets(engine, document_id, label, matched_texts, include_others, matched_pairs=()):
+def entity_offsets(engine, document_id, label, matched_texts, include_others, matched_pairs=(), filter_pairs=()):
     """NER entities of this document with offsets: the matched ones, optionally all the others too."""
-    rows = engine.con.execute(
-        "SELECT label, text, page_number, start_char, end_char FROM entities "
-        "WHERE document_id = ? AND source = 'ner_model' AND page_number IS NOT NULL", (document_id,)).fetchall()
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT label, text, page_number, start_char, end_char FROM entities "
+            "WHERE document_id = ? AND source = 'ner_model' AND page_number IS NOT NULL", (document_id,)).fetchall()
     out = []
     for r in rows:
-        is_match = ((r["label"], r["text"]) in matched_pairs if label == ALL
-                    else r["label"] == label and r["text"] in matched_texts)
+        pair = (r["label"], r["text"])
+        is_match = (pair in filter_pairs or (pair in matched_pairs if label == ALL
+                    else r["label"] == label and r["text"] in matched_texts))
         if is_match or include_others:
             out.append((r["label"], r["page_number"], r["start_char"], r["end_char"], is_match))
     return tuple(out)
 
 
 def doc_entities(engine, document_id):
-    rows = engine.con.execute(
-        "SELECT label, text, source FROM entities WHERE document_id = ? AND source = ? ORDER BY label",
-        (document_id, engine.source)).fetchall()
+    # Read committed rows from the current database file, not a cached connection.
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT label, text, source FROM entities WHERE document_id = ? AND source = ? ORDER BY label",
+            (document_id, engine.source)).fetchall()
     return pd.DataFrame([{"Label": LABEL_NAMES.get(r["label"], r["label"]), "Value": r["text"],
-                          "Source": r["source"]} for r in rows])
+                          "Source": r["source"]} for r in rows], columns=["Label", "Value", "Source"])
 
 
 def doc_info(engine, document_id):
-    return engine.con.execute(
-        "SELECT document_id, filename, pdf_path, n_pages, split FROM documents WHERE document_id = ?", (document_id,)
-    ).fetchone()
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        con.row_factory = sqlite3.Row
+        return con.execute(
+            "SELECT document_id, filename, pdf_path, n_pages, split FROM documents WHERE document_id = ?", (document_id,)
+        ).fetchone()
 
 
 # ------------------------------------------------------------------ result rendering
@@ -193,6 +202,8 @@ def render_result(engine, r, rank, label):
             st.markdown(f"**Matched value:** {', '.join(r['matched'])}")
             for matched_label, value in r.get("matched_pairs", []):
                 st.text(f"{LABEL_NAMES.get(matched_label, matched_label)}: {value}")
+            for matched_label, value in r.get("filter_pairs", []):
+                st.text(f"Filter — {LABEL_NAMES.get(matched_label, matched_label)}: {value}")
             for page, snippet in r.get("hits", []):
                 st.caption(f"Page {page}: …{snippet}…")
             pdf_file = find_pdf(info["pdf_path"])
@@ -214,14 +225,24 @@ def render_result(engine, r, rank, label):
 
         if pdf_file.exists() and st.toggle("Show highlighted PDF pages", key=f"hl_{r['document_id']}"):
             use_offsets = label != TEXT and highlight_pdf is not None and engine.source == "ner_model"
-            ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), False, r.get("matched_pairs", ())) if use_offsets else ()
+            pairs = r.get("matched_pairs", ())
+            filter_pairs = r.get("filter_pairs", ())
+            ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), False, pairs, filter_pairs) if use_offsets else ()
             if ents:
                 also = st.checkbox("Also highlight the other extracted entities", key=f"all_{r['document_id']}")
                 if also:
-                    ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), True, r.get("matched_pairs", ()))
+                    ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), True, pairs, filter_pairs)
+                matched_pages = sorted({p for _, p, _, _, match in ents if match})
+                other_pages = sorted({p for _, p, _, _, _ in ents} - set(matched_pages))
+                pages = matched_pages + other_pages
+                preview = pages[:3]
+                if len(pages) > 3:
+                    st.caption("Choose up to three pages for preview. The downloaded PDF includes every highlighted span.")
+                    preview = st.multiselect("Highlighted pages to preview", pages, default=preview,
+                                             max_selections=3, key=f"preview_pages_{r['document_id']}_{tuple(pages)}")
                 with st.spinner("Rendering..."):
                     pdf_bytes, n_ok, n_failed, images = offset_highlight(
-                        DB_PATH, str(pdf_file), r["document_id"], ents)
+                        DB_PATH, str(pdf_file), r["document_id"], ents, preview_pages=tuple(preview))
                 st.caption(f"Highlighted at the NER offsets: {n_ok} entity span(s)"
                            + (f", {n_failed} could not be located" if n_failed else ""))
                 for number, png in images:
@@ -234,7 +255,8 @@ def render_result(engine, r, rank, label):
                     st.info("These entities could not be located in the PDF.")
             else:                                                 # reference entities have no offsets
                 with st.spinner("Rendering..."):
-                    pages = highlight_pages(str(pdf_file), tuple(r["matched"]))
+                    terms = tuple(dict.fromkeys([*r["matched"], *(v for _, v in filter_pairs)]))
+                    pages = highlight_pages(str(pdf_file), terms)
                 if not pages:
                     st.info("The matched value was not found as text in the PDF (the contract may word "
                             "or format it differently).")
@@ -282,17 +304,15 @@ def search_tab():
             st.warning(f"The similarity model is not available ({type(exc).__name__}). "
                        "Showing exact matches only.")
             out = run_search(engine, label, query, split=use_split, max_docs=max_docs, filters=filters, use_semantic=False)
-        st.session_state["last"] = {"label": label, "query": query, "split": split, "source": source, "out": out, "filters": filters}
+        st.session_state["last"] = {"label": label, "query": query, "split": split, "source": source, "out": out, "filters": filters, "version": 2}
     elif submitted:
         st.session_state.pop("last", None)
         st.warning("Please type something to search for.")
 
     last = st.session_state.get("last")
-
-    if last and "total" not in last.get("out", {}):
+    if last and ("total" not in last.get("out", {}) or last.get("version") != 2):
         st.session_state.pop("last", None)
         last = None
-    
     if last and last.get("source") == source:
         out, shown_label = last["out"], LABEL_NAMES[last["label"]]
         if last.get("filters"):
@@ -354,8 +374,23 @@ def upload_tab():
     if result["status"] == "duplicate":
         st.warning(f"This contract is already in the database as {result['document_id']}.")
         return
-    st.success(f"Added {result['document_id']} ({result['filename']}): {result['n_pages']} page(s), "
-               f"{len(result['entities'])} entities extracted. It can now be found in the Search tab.")
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        stored = con.execute("SELECT COUNT(*) FROM entities WHERE document_id=? AND source='ner_model'",
+                             (result['document_id'],)).fetchone()[0]
+        exists = con.execute("SELECT 1 FROM documents WHERE document_id=?", (result['document_id'],)).fetchone()
+    if not exists:
+        st.warning("This uploaded record is no longer in the database.")
+        return
+    predicted = len(result['entities'])
+    if stored != predicted:
+        st.error(f"Storage verification: {predicted} entities extracted, but {stored} stored in SQLite. "
+                 "The document was saved, but entity storage needs investigation.")
+    elif not stored:
+        st.warning(f"Added {result['document_id']} ({result['filename']}), but no entities were extracted. "
+                   "Full-text search is still available.")
+    else:
+        st.success(f"Added {result['document_id']} ({result['filename']}): {result['n_pages']} page(s), "
+                   f"{predicted} entities extracted and {stored} verified in SQLite.")
     if result["ocr_pages"]:
         st.info(f"OCR was applied to page(s) {', '.join(map(str, result['ocr_pages']))}.")
     if result["offset_mismatches"]:
@@ -427,7 +462,12 @@ def manage_tab():
     st.markdown(f"**{r['filename']}**")
     st.caption(f"{selected} | {r['split']} | {r['n_pages']} pages")
     engine = get_engine(DB_PATH, "ner_model")
-    st.dataframe(doc_entities(engine, selected), hide_index=True)
+    entity_table = doc_entities(engine, selected)
+    st.caption(f"{len(entity_table)} stored NER entities")
+    if entity_table.empty:
+        st.warning("No stored NER entities were found for this contract.")
+    else:
+        st.dataframe(entity_table, hide_index=True)
     pdf = find_pdf(r["pdf_path"])
     # Only read PDF bytes when a user opens the preview/download section.
     if st.toggle("Show PDF preview and download", key=f"manage_preview_{selected}"):

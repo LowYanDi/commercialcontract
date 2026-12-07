@@ -81,8 +81,13 @@ def run_search(engine, label, query, split=None, max_docs=15, filters=(), use_se
     for flabel, value in filters:
         if value.strip():
             exact = engine.search(flabel,value,split=split,max_docs=limit,use_semantic=False)
-            allowed = {r['document_id'] for r in exact['results']}
+            allowed = {r['document_id']: r['matched'] for r in exact['results']}
             rows = [r for r in rows if r['document_id'] in allowed]
+            for r in rows:
+                pairs = r.setdefault('filter_pairs', [])
+                for text in allowed[r['document_id']]:
+                    if (flabel, text) not in pairs:
+                        pairs.append((flabel, text))
     values = out['similar_values']
     if filters and values:
         counts = {}
