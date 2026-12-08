@@ -32,6 +32,7 @@ from search import LABELS, ContractSearch
 from refined_search import ALL, TEXT, run_search
 from management import stats, browse, delete_uploaded, original_path, recent_documents
 from doculens_ui import ASSETS, INK, CORAL, go_to, navigation, page_header, kpi, pill, recent_file
+from document_viewer import matching_pairs, matched_table, show_pdf, viewer_key, text_match_pages
 
 try:                                   # Member 1's offset-based highlighter (same folder)
     from highlighting import highlight_pdf
@@ -113,24 +114,8 @@ def get_ner():
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
-def highlight_pages(pdf_path, terms, max_pages=3):
-    """Render PDF pages that contain any of `terms`, with the matches highlighted.
-    Returns [(page_number, png_bytes, n_hits), ...]."""
-    import pymupdf
-    pages = []
-    with pymupdf.open(pdf_path) as doc:
-        for number, page in enumerate(doc, start=1):
-            hits = []
-            for term in terms:
-                if len(term) >= 3:
-                    hits += page.search_for(term)
-            if hits:
-                for rect in hits:
-                    page.add_highlight_annot(rect)
-                pages.append((number, page.get_pixmap(dpi=110).tobytes("png"), len(hits)))
-                if len(pages) >= max_pages:
-                    break
-    return pages
+def cached_text_match_pages(pdf_path, terms, file_version):
+    return text_match_pages(pdf_path, terms)
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
@@ -225,47 +210,44 @@ def render_result(engine, r, rank, label):
             else:
                 st.warning("PDF not found in the project folder.")
         with right:
-            st.dataframe(doc_entities(engine, r["document_id"]), hide_index=True)
+            table = doc_entities(engine, r["document_id"])
+            table_pairs = matching_pairs(r, label, ALL, TEXT)
+            st.dataframe(matched_table(table, table_pairs, LABEL_NAMES), hide_index=True)
+            if table_pairs and not table.empty:
+                st.caption("Coral cells indicate matched search or filter entities.")
 
-        if pdf_file.exists() and st.toggle("Show highlighted PDF pages", key=f"hl_{r['document_id']}"):
+        if pdf_file.is_file() and st.toggle("Show highlighted PDF pages", key=f"hl_{r['document_id']}"):
             use_offsets = label != TEXT and highlight_pdf is not None and engine.source == "ner_model"
             pairs = r.get("matched_pairs", ())
             filter_pairs = r.get("filter_pairs", ())
             ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), False, pairs, filter_pairs) if use_offsets else ()
+            file_version = (pdf_file.stat().st_mtime_ns, pdf_file.stat().st_size)
+            key = viewer_key("search", r["document_id"], engine.source, label, tuple(r["matched"]), tuple(filter_pairs), file_version)
             if ents:
                 also = st.checkbox("Also highlight the other extracted entities", key=f"all_{r['document_id']}")
                 if also:
                     ents = entity_offsets(engine, r["document_id"], label, set(r["matched"]), True, pairs, filter_pairs)
                 matched_pages = sorted({p for _, p, _, _, match in ents if match})
-                other_pages = sorted({p for _, p, _, _, _ in ents} - set(matched_pages))
-                pages = matched_pages + other_pages
-                preview = pages[:3]
-                if len(pages) > 3:
-                    st.caption("Choose up to three pages for preview. The downloaded PDF includes every highlighted span.")
-                    preview = st.multiselect("Highlighted pages to preview", pages, default=preview,
-                                             max_selections=3, key=f"preview_pages_{r['document_id']}_{tuple(pages)}")
-                with st.spinner("Rendering..."):
-                    pdf_bytes, n_ok, n_failed, images = offset_highlight(
-                        DB_PATH, str(pdf_file), r["document_id"], ents, preview_pages=tuple(preview))
+                # Prepare annotated PDF once, without eagerly rendering any page images.
+                with st.spinner("Preparing highlighted document..."):
+                    pdf_bytes, n_ok, n_failed, _ = offset_highlight(
+                        DB_PATH, str(pdf_file), r["document_id"], ents, preview_pages=())
                 st.caption(f"Highlighted at the NER offsets: {n_ok} entity span(s)"
                            + (f", {n_failed} could not be located" if n_failed else ""))
-                for number, png in images:
-                    st.image(png, caption=f"Page {number}")
+                show_pdf(pdf_bytes, key=key, match_pages=matched_pages)
                 if n_ok:
                     st.download_button("Download highlighted PDF", pdf_bytes,
                                        file_name=f"{r['document_id']}_highlighted.pdf", mime="application/pdf",
                                        key=f"dlh_{r['document_id']}")
                 else:
-                    st.info("These entities could not be located in the PDF.")
-            else:                                                 # reference entities have no offsets
-                with st.spinner("Rendering..."):
-                    terms = tuple(dict.fromkeys([*r["matched"], *(v for _, v in filter_pairs)]))
-                    pages = highlight_pages(str(pdf_file), terms)
+                    st.info("These entities could not be located in the PDF. The document is still available to browse.")
+            else:  # reference entities or full-text matches may not have stored offsets
+                terms = tuple(dict.fromkeys([*r["matched"], *(v for _, v in filter_pairs)]))
+                with st.spinner("Locating matching pages..."):
+                    pages = cached_text_match_pages(str(pdf_file), terms, file_version)
                 if not pages:
-                    st.info("The matched value was not found as text in the PDF (the contract may word "
-                            "or format it differently).")
-                for number, png, n_hits in pages:
-                    st.image(png, caption=f"Page {number}: {n_hits} highlighted match(es) (text search)")
+                    st.info("The matched value was not found as literal text in the PDF. You can still browse all pages.")
+                show_pdf(str(pdf_file), key=key, match_pages=pages, terms=terms)
 
 
 # ------------------------------------------------------------------ search tab
@@ -275,8 +257,12 @@ def search_tab():
     SOURCE_NAMES = {"ner_model": "NER model predictions (the system)",
                     "cuad_reference": "CUAD human labels (reference)"}
     default_source = "ner_model" if "ner_model" in sources else sources[0]
-    source = st.radio("Entities searched", sources, index=sources.index(default_source), horizontal=True,
-                      format_func=lambda x: SOURCE_NAMES.get(x, x), key="search_source")
+    with st.expander("Research & Evaluation Settings", expanded=False):
+        st.caption("NER predictions are the default system output. CUAD human labels are provided for research comparisons only; newly uploaded contracts have no human reference labels.")
+        source = st.radio("Entities searched", sources, index=sources.index(default_source), horizontal=True,
+                          format_func=lambda x: SOURCE_NAMES.get(x, x), key="search_source")
+    if source != default_source:
+        st.caption("Research mode: searching CUAD reference annotations, not system predictions.")
     engine = get_engine(DB_PATH, source)
     available = [r[0] for r in engine.con.execute("SELECT DISTINCT label FROM entities WHERE source = ?", (source,))]
     labels = [l for l in LABELS if l in available]
@@ -406,15 +392,19 @@ def upload_tab():
                                 "Page": e["page_number"], "Confidence": round(e.get("confidence", 0), 2)}
                                for e in result["entities"]]), hide_index=True)
     pdf_file = find_pdf(result["pdf_path"])
-    if highlight_pdf is not None and result["entities"] and pdf_file.exists():
-        ents = tuple((e["label"], e["page_number"], e["start"], e["end"], True) for e in result["entities"])
-        pdf_bytes, n_ok, n_failed, images = offset_highlight(DB_PATH, str(pdf_file), result["document_id"], ents)
-        st.caption(f"Extracted entities highlighted in the PDF ({n_ok} span(s))")
-        for number, png in images:
-            st.image(png, caption=f"Page {number}")
-        if n_ok:
-            st.download_button("Download highlighted PDF", pdf_bytes,
-                               file_name=f"{result['document_id']}_highlighted.pdf", mime="application/pdf")
+    if pdf_file.is_file() and st.toggle("Show PDF preview", value=True, key=f"upload_preview_{result['document_id']}"):
+        key = viewer_key("upload", result["document_id"], pdf_file.stat().st_mtime_ns)
+        if highlight_pdf is not None and result["entities"]:
+            ents = tuple((e["label"], e["page_number"], e["start"], e["end"], True) for e in result["entities"])
+            pdf_bytes, n_ok, n_failed, _ = offset_highlight(DB_PATH, str(pdf_file), result["document_id"], ents, preview_pages=())
+            st.caption(f"Extracted entities highlighted in the PDF ({n_ok} span(s))"
+                       + (f", {n_failed} could not be located" if n_failed else ""))
+            show_pdf(pdf_bytes, key=key, match_pages=tuple(e["page_number"] for e in result["entities"]))
+            if n_ok:
+                st.download_button("Download highlighted PDF", pdf_bytes,
+                                   file_name=f"{result['document_id']}_highlighted.pdf", mime="application/pdf")
+        else:
+            show_pdf(str(pdf_file), key=key)
 
 
 # ------------------------------------------------------------------ management and dashboard
@@ -428,7 +418,7 @@ def refresh_document_views():
     for source in ("ner_model", "cuad_reference", None):
         get_engine(DB_PATH, source).clear_cache()
     offset_highlight.clear()
-    highlight_pages.clear()
+    cached_text_match_pages.clear()
     st.session_state.pop("last", None)
 
 
@@ -494,9 +484,7 @@ def manage_tab():
         if pdf.is_file():
             if original != pdf:
                 st.download_button("Download searchable PDF", pdf.read_bytes(), file_name=pdf.name, mime="application/pdf", key=f"manage_ocr_{selected}")
-            with pymupdf.open(pdf) as doc:
-                if len(doc):
-                    st.image(doc[0].get_pixmap(dpi=90).tobytes("png"), caption="First page preview")
+            show_pdf(str(pdf), key=viewer_key("library", selected, pdf.stat().st_mtime_ns), dpi=110)
     if r["split"] != "uploaded":
         st.caption("Original dataset record — protected from deletion.")
         return
