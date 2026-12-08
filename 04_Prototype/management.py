@@ -25,6 +25,24 @@ def browse(db_path, scope='all', query=''):
             and (not q or q in (r['document_id']+' '+r['filename']).casefold())]
 
 
+def recent_documents(db_path, limit=5):
+    """Latest surviving uploads by numeric upload ID. No timestamp exists in this schema."""
+    limit = max(1, min(int(limit), 50))
+    with closing(sqlite3.connect(db_path)) as con:
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT d.document_id, d.filename, d.n_pages, "
+            "(SELECT COUNT(*) FROM entities e WHERE e.document_id=d.document_id "
+            " AND e.source='ner_model') AS n_entities, "
+            "(SELECT e.text FROM entities e WHERE e.document_id=d.document_id "
+            " AND e.source='ner_model' AND e.label='AGREEMENT_TYPE' "
+            " ORDER BY e.confidence DESC, e.entity_id LIMIT 1) AS agreement_type "
+            "FROM documents d WHERE d.split='uploaded' "
+            "ORDER BY CAST(SUBSTR(d.document_id,8) AS INTEGER) DESC, d.document_id DESC LIMIT ?",
+            (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
 def original_path(root, info):
     if info['split'] == 'uploaded':
         p = Path(root) / 'uploads' / f"{info['document_id']}_{_safe_name(info['filename'])}.pdf"

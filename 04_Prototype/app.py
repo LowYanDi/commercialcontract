@@ -9,7 +9,7 @@ Settings (environment variables, optional):
     DMS_DB    path to contracts.db            (default: contracts.db next to this file)
     DMS_ROOT  project folder with 01_Dataset  (default: parent of this file's folder)
 
-Four views: search, upload, document management and live collection statistics.
+Doculens: four views with sidebar navigation, live dashboard and recent uploads.
 Uploads require GLiNER and PyTorch; deletion requires DMS_DELETE_PASSWORD.
 
 Needs: streamlit, pandas, pymupdf, sentence-transformers (see requirements.txt;
@@ -30,7 +30,8 @@ import streamlit as st
 
 from search import LABELS, ContractSearch
 from refined_search import ALL, TEXT, run_search
-from management import stats, browse, delete_uploaded, original_path
+from management import stats, browse, delete_uploaded, original_path, recent_documents
+from doculens_ui import ASSETS, INK, CORAL, go_to, navigation, page_header, kpi, pill, recent_file
 
 try:                                   # Member 1's offset-based highlighter (same folder)
     from highlighting import highlight_pdf
@@ -62,7 +63,9 @@ HINTS = {
     "RENEWAL_TERM": "e.g. 1 year",
 }
 
-st.set_page_config(page_title="Contract DMS", page_icon="📄", layout="wide")
+st.set_page_config(page_title="Doculens | Document Intelligence",
+                   page_icon=str(ASSETS / "doculens-mark.png"), layout="wide",
+                   initial_sidebar_state="expanded")
 
 
 # ------------------------------------------------------------------ helpers
@@ -195,6 +198,7 @@ def render_result(engine, r, rank, label):
     title = f"{rank}. {r['document_id']}  |  {', '.join(r['matched'])}  |  {tag}"
 
     with st.expander(title, expanded=(rank == 1)):
+        pill(tag)
         left, right = st.columns([2, 3])
         with left:
             st.markdown(f"**File:** {info['filename']}")
@@ -272,7 +276,7 @@ def search_tab():
                     "cuad_reference": "CUAD human labels (reference)"}
     default_source = "ner_model" if "ner_model" in sources else sources[0]
     source = st.radio("Entities searched", sources, index=sources.index(default_source), horizontal=True,
-                      format_func=lambda x: SOURCE_NAMES.get(x, x))
+                      format_func=lambda x: SOURCE_NAMES.get(x, x), key="search_source")
     engine = get_engine(DB_PATH, source)
     available = [r[0] for r in engine.con.execute("SELECT DISTINCT label FROM entities WHERE source = ?", (source,))]
     labels = [l for l in LABELS if l in available]
@@ -336,19 +340,21 @@ def search_tab():
 
 # ------------------------------------------------------------------ upload tab
 def upload_tab():
-    st.subheader("Add a new contract")
-    st.caption("The PDF is processed with the same pipeline as the CUAD contracts: text extraction "
-               "(OCR for scanned pages), named entity recognition, then storage in the database.")
+    st.caption("01  Select PDF   →   02  Extract text / OCR   →   03  Recognise entities   →   04  Save to library")
     if not processing_available():
         st.info("Uploading is not available in this deployment: it needs the NER model (gliner and torch) "
                 "and the processing modules, which are not installed here. Search works normally. "
                 "Run the app locally or in Colab (pip install -r requirements-full.txt) to upload contracts.")
         return
 
-    file = st.file_uploader("Upload a commercial contract (PDF)", type=["pdf"],
-                            key="contract_pdf", on_change=reset_upload_result)
-    use_ocr = st.checkbox("Use OCR for pages without extractable text (needs Tesseract)", value=True)
-    if st.button("Process and add to database", type="primary", disabled=file is None):
+    with st.container(border=True):
+        st.markdown("**Document selection**")
+        file = st.file_uploader("Upload a commercial contract (PDF)", type=["pdf"],
+                                key="contract_pdf", on_change=reset_upload_result)
+        use_ocr = st.checkbox("Use OCR for pages without extractable text (needs Tesseract)", value=True)
+        st.caption("Digital PDFs use direct text extraction. OCR is applied only to pages without extractable text.")
+        process = st.button("Process and add to database", type="primary", disabled=file is None)
+    if process:
         from ingest import ingest_pdf
         with st.status("Processing the contract...", expanded=True) as status:
             try:
@@ -381,6 +387,7 @@ def upload_tab():
     if not exists:
         st.warning("This uploaded record is no longer in the database.")
         return
+    st.subheader("Processing results")
     predicted = len(result['entities'])
     if stored != predicted:
         st.error(f"Storage verification: {predicted} entities extracted, but {stored} stored in SQLite. "
@@ -436,8 +443,14 @@ def delete_password():
 
 
 def manage_tab():
-    st.subheader("Manage contracts")
-    st.caption("Browse the original CUAD collection and newly uploaded PDFs. Only uploaded records can be removed.")
+    # Dashboard links are resolved before library widgets are instantiated.
+    # Do not change an already-rendered widget's state during the same run.
+    pending = st.session_state.pop("doculens_open_contract", None)
+    if pending is not None:
+        st.session_state["manage_scope"] = "all"
+        st.session_state["manage_query"] = ""
+        st.session_state["manage_selected"] = pending
+    st.caption("Original CUAD records are protected. Only uploaded contracts can be deleted by an administrator.")
     if msg := st.session_state.pop("manage_message", None):
         st.success(msg)
     if warnings := st.session_state.pop("manage_warnings", None):
@@ -451,7 +464,9 @@ def manage_tab():
     if not rows:
         st.info("No contracts match the selected filters.")
         return
-    st.dataframe(pd.DataFrame(rows)[["document_id","filename","split","n_pages"]], hide_index=True, height=240)
+    st.dataframe(pd.DataFrame(rows)[["document_id","filename","split","n_pages"]].rename(columns={
+        "document_id":"Document ID", "filename":"Filename", "split":"Collection", "n_pages":"Pages"}),
+        hide_index=True, height=min(310, 38 + 35 * len(rows)))
     ids = {r["document_id"]: r for r in rows}
     if st.session_state.get("manage_selected") not in ids:
         st.session_state["manage_selected"] = None
@@ -459,11 +474,13 @@ def manage_tab():
     if not selected:
         return
     r = ids[selected]
-    st.markdown(f"**{r['filename']}**")
-    st.caption(f"{selected} | {r['split']} | {r['n_pages']} pages")
+    st.divider()
+    st.subheader("Document details")
+    recent_file(r['filename'], f"{selected} · {r['n_pages']} page(s)")
+    pill("Uploaded" if r["split"] == "uploaded" else "Original CUAD · Protected")
     engine = get_engine(DB_PATH, "ner_model")
     entity_table = doc_entities(engine, selected)
-    st.caption(f"{len(entity_table)} stored NER entities")
+    st.markdown(f"**Extracted entities ({len(entity_table)})**")
     if entity_table.empty:
         st.warning("No stored NER entities were found for this contract.")
     else:
@@ -508,39 +525,83 @@ def manage_tab():
 
 
 def dashboard_tab():
-    st.subheader("Collection overview")
     data = stats(DB_PATH)
     a,b,c,d = st.columns(4)
-    a.metric("Total contracts", data["total"])
-    b.metric("Uploaded contracts", data["uploaded"])
-    c.metric("PDF pages", data["pages"])
-    d.metric("NER predictions", data["entities"])
-    st.caption("Live SQLite counts. NER predictions exclude CUAD reference annotations.")
-    a,b = st.columns(2)
+    for column, label, value, symbol in (
+        (a, "Total contracts", data["total"], "▤"),
+        (b, "Extracted entities", data["entities"], "⌕"),
+        (c, "Indexed pages", data["pages"], "≡"),
+        (d, "Uploaded contracts", data["uploaded"], "↑"),
+    ):
+        with column:
+            kpi(label, value, symbol)
+    st.caption("Live collection statistics · NER predictions exclude CUAD reference annotations.")
+
+    with st.container(border=True):
+        st.markdown("**Explore your documents**")
+        st.caption("Find a contract by entity, phrase or a combination of filters, or add a new agreement to the library.")
+        a,b = st.columns(2)
+        a.button("Open Advanced Search", type="primary", use_container_width=True,
+                 on_click=go_to, args=("Advanced Search",), key="overview_search")
+        b.button("Upload document", use_container_width=True,
+                 on_click=go_to, args=("Upload Contract",), key="overview_upload")
+
+    # Display actual successful uploads only, not arbitrary original CUAD records.
+    with st.container(border=True):
+        a,b = st.columns([3,1])
+        a.markdown("**Recent documents**")
+        b.button("View library", use_container_width=True, on_click=go_to,
+                 args=("Contract Library",), key="overview_library")
+        recent = recent_documents(DB_PATH)
+        if not recent:
+            st.info("No uploaded contracts yet. New documents will appear here after processing.")
+        else:
+            st.caption("Latest uploaded contracts · newest first · up to 5")
+            for row in recent:
+                file_col, type_col, action_col = st.columns([4,2,1])
+                with file_col:
+                    recent_file(row['filename'], f"{row['document_id']} · {row['n_pages']} page(s) · {row['n_entities']} entities")
+                with type_col:
+                    st.text(row['agreement_type'] or "Type not recognised")
+                    pill("Processed" if row['n_entities'] else "No entities")
+                action_col.button("Open", key=f"recent_open_{row['document_id']}",
+                                  use_container_width=True, on_click=go_to,
+                                  args=("Contract Library", row['document_id']))
+
+    st.markdown("### Collection analytics")
+    a,b = st.columns([1, 1.25])
     with a:
-        st.markdown("**Contracts by collection**")
-        st.bar_chart(pd.DataFrame(data["by_split"], columns=["Collection","Contracts"]).set_index("Collection"))
+        with st.container(border=True):
+            st.markdown("**Contracts by collection**")
+            split_counts = dict(data['by_split'])
+            frame = pd.DataFrame([("Development", split_counts.get("development", 0)),
+                                  ("Evaluation", split_counts.get("evaluation", 0)),
+                                  ("Uploaded", split_counts.get("uploaded", 0))], columns=["Collection","Contracts"])
+            st.bar_chart(frame, x="Collection", y="Contracts", color=INK, height=230)
     with b:
-        st.markdown("**Extracted entities by category**")
-        st.bar_chart(pd.DataFrame([(LABEL_NAMES.get(k,k),v) for k,v in data["by_label"]], columns=["Category","Entities"]).set_index("Category"))
-    st.info("Cloud uploads are stored in the app's local filesystem and may be lost on redeployment. Use test documents only.")
+        with st.container(border=True):
+            st.markdown("**Extracted entities by category**")
+            frame = pd.DataFrame([(LABEL_NAMES.get(k,k),v) for k,v in data["by_label"]], columns=["Category","Entities"])
+            if frame.empty:
+                st.info("No NER predictions available.")
+            else:
+                st.bar_chart(frame, x="Category", y="Entities", color=CORAL, horizontal=True, height=230)
+    st.caption("Prototype storage: uploaded files and database changes are local to this deployment and may be lost on redeployment. Use test documents only.")
 
 
 # ------------------------------------------------------------------ page
-st.title("Intelligent Commercial Contract & Agreement Management System")
-st.caption("Entity search, full-text retrieval, PDF highlighting and contract management.")
-
 if not Path(DB_PATH).exists():
     st.error(f"Database not found: {DB_PATH}. Run the notebook (Part A) to create contracts.db, or set DMS_DB.")
     st.stop()
 
-# Radio navigation renders only the active view, unlike tabs which execute all contents.
-view = st.radio("Navigation", ["Search contracts", "Upload a contract", "Manage contracts", "Dashboard"], horizontal=True, label_visibility="collapsed", key="navigation")
-if view == "Search contracts":
+# Render only one active view, keeping model loading and PDF previews lazy.
+view = navigation()
+page_header(view)
+if view == "Advanced Search":
     search_tab()
-elif view == "Upload a contract":
+elif view == "Upload Contract":
     upload_tab()
-elif view == "Manage contracts":
+elif view == "Contract Library":
     manage_tab()
 else:
     dashboard_tab()

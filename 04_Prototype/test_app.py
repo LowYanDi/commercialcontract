@@ -24,7 +24,11 @@ def check(name, ok, detail=""):
 
 
 def new_app():
-    return AppTest.from_file(APP, default_timeout=180).run()
+    at = AppTest.from_file(APP, default_timeout=180).run()
+    if at.exception:
+        raise RuntimeError(str(at.exception))
+    at.sidebar.radio(key="navigation").set_value("Advanced Search").run()
+    return at
 
 
 def search(at, label, query, split="all"):
@@ -39,9 +43,18 @@ def no_error(at):
     return not at.exception
 
 
+overview = AppTest.from_file(APP, default_timeout=180).run()
+check("Overview starts without errors", no_error(overview))
+check("Overview is default navigation", overview.sidebar.radio(key="navigation").value == "Overview")
+check("Recent documents section exists", any("Recent documents" in m.value for m in overview.markdown))
+# A quick action uses the same native navigation state as the sidebar.
+overview.button(key="overview_library").click().run()
+check("Overview quick action opens Contract Library", no_error(overview) and overview.sidebar.radio(key="navigation").value == "Contract Library")
+overview.sidebar.radio(key="navigation").set_value("Upload Contract").run()
+check("Upload Contract view opens", no_error(overview))
 at = new_app()
-check("App starts without errors", no_error(at))
-check("Default source is the NER model", at.radio[1].value == "ner_model", str(at.radio[1].value))
+check("Advanced Search starts without errors", no_error(at))
+check("Default source is the NER model", at.radio(key="search_source").value == "ner_model", str(at.radio(key="search_source").value))
 check("NER source offers 4 labels plus all-entity and full-text search", len(at.selectbox[0].options) == 6, str(len(at.selectbox[0].options)))
 
 at = search(at, "AGREEMENT_TYPE", "supply agreement")
@@ -66,7 +79,7 @@ next(t for t in at.toggle if t.label == "Show highlighted PDF pages").set_value(
 captions = [c.value for c in at.caption if "NER offsets" in c.value]
 check("Offset-based PDF highlighting", no_error(at) and bool(captions), captions[0] if captions else "no caption")
 
-at.radio[1].set_value("cuad_reference").run()
+at.radio(key="search_source").set_value("cuad_reference").run()
 check("Switch to CUAD reference entities (7 labels plus 2 search modes)", no_error(at) and len(at.selectbox[0].options) == 9)
 
 if WITH_SEMANTIC:
