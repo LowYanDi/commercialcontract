@@ -537,7 +537,7 @@ def dashboard_tab():
             kpi(label, value, symbol)
     st.caption("Live collection statistics · NER predictions exclude CUAD reference annotations.")
 
-    with st.container(border=True):
+    with st.container(border=True, key="doc_surface_quick_actions"):
         st.markdown("**Explore your documents**")
         st.caption("Find a contract by entity, phrase or a combination of filters, or add a new agreement to the library.")
         a,b = st.columns(2)
@@ -547,7 +547,7 @@ def dashboard_tab():
                  on_click=go_to, args=("Upload Contract",), key="overview_upload")
 
     # Display actual successful uploads only, not arbitrary original CUAD records.
-    with st.container(border=True):
+    with st.container(border=True, key="doc_surface_recent"):
         a,b = st.columns([3,1])
         a.markdown("**Recent documents**")
         b.button("View library", use_container_width=True, on_click=go_to,
@@ -571,7 +571,7 @@ def dashboard_tab():
     st.markdown("### Collection analytics")
     a,b = st.columns([1, 1.25])
     with a:
-        with st.container(border=True):
+        with st.container(border=True, key="doc_surface_collections"):
             st.markdown("**Contracts by collection**")
             split_counts = dict(data['by_split'])
             frame = pd.DataFrame([("Development", split_counts.get("development", 0)),
@@ -579,7 +579,7 @@ def dashboard_tab():
                                   ("Uploaded", split_counts.get("uploaded", 0))], columns=["Collection","Contracts"])
             st.bar_chart(frame, x="Collection", y="Contracts", color=INK, height=230)
     with b:
-        with st.container(border=True):
+        with st.container(border=True, key="doc_surface_entities"):
             st.markdown("**Extracted entities by category**")
             frame = pd.DataFrame([(LABEL_NAMES.get(k,k),v) for k,v in data["by_label"]], columns=["Category","Entities"])
             if frame.empty:
