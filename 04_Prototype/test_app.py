@@ -27,7 +27,7 @@ def new_app():
     at = AppTest.from_file(APP, default_timeout=180).run()
     if at.exception:
         raise RuntimeError(str(at.exception))
-    at.sidebar.radio(key="navigation").set_value("Advanced Search").run()
+    at.sidebar.button(key="docnav_search").click().run()
     return at
 
 
@@ -35,7 +35,7 @@ def search(at, label, query, split="all"):
     at.selectbox[0].set_value(label)
     at.text_input[0].set_value(query)
     at.selectbox[1].set_value(split)
-    at.button[0].click()
+    next(b for b in at.button if b.label == "Search").click()
     return at.run()
 
 
@@ -45,12 +45,12 @@ def no_error(at):
 
 overview = AppTest.from_file(APP, default_timeout=180).run()
 check("Overview starts without errors", no_error(overview))
-check("Overview is default navigation", overview.sidebar.radio(key="navigation").value == "Overview")
+check("Overview is default navigation", overview.session_state["navigation"] == "Overview")
 check("Recent documents section exists", any("Recent documents" in m.value for m in overview.markdown))
 # A quick action uses the same native navigation state as the sidebar.
 overview.button(key="overview_library").click().run()
-check("Overview quick action opens Contract Library", no_error(overview) and overview.sidebar.radio(key="navigation").value == "Contract Library")
-overview.sidebar.radio(key="navigation").set_value("Upload Contract").run()
+check("Overview quick action opens Contract Library", no_error(overview) and overview.session_state["navigation"] == "Contract Library")
+overview.sidebar.button(key="docnav_upload").click().run()
 check("Upload Contract view opens", no_error(overview))
 at = new_app()
 check("Advanced Search starts without errors", no_error(at))
