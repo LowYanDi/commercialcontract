@@ -94,7 +94,7 @@ def navigation():
         '#FFFFFF', '#23334F', '#5E6C82', '#DDE0E5', '#23334F', '#FFFFFF')
     names = ('surface', 'heading', 'muted', 'border', 'primary', 'primary-text')
     tokens = ';'.join(f'--doc-{name}:{value}' for name, value in zip(names, colors))
-    st.markdown(f'<style>:root {{{tokens};}}</style>' + CSS, unsafe_allow_html=True)
+    st.html(f'<style>:root {{{tokens};}}\n' + CSS.removeprefix("<style>"))
     old = st.session_state.get('navigation', 'Overview')
     page = old if old in PAGES else LEGACY_PAGES.get(old, 'Overview')
     st.session_state['navigation'] = page
