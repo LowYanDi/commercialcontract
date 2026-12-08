@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 65">
-  <circle cx="26" cy="25" r="17" fill="none" stroke="#E58E7D" stroke-width="3.6"/>
-  <path d="M38 37l12 12" fill="none" stroke="#E58E7D" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M19 18h14M19 25h14M19 32h9" fill="none" stroke="#F7F6F4" stroke-width="2.8" stroke-linecap="round"/>
-  <text x="60" y="35" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="29" letter-spacing="-1.7" fill="#FFFFFF">doculens<tspan fill="#E58E7D">.</tspan></text>
-  <text x="10" y="62" font-family="DejaVu Sans, sans-serif" font-size="8.6" letter-spacing="2.0" fill="#CFD9E8">DOCUMENT INTELLIGENCE</text>
-</svg>
