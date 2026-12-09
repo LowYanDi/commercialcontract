@@ -34,7 +34,7 @@ from refined_search import ALL, TEXT, run_search
 from management import stats, browse, delete_uploaded, original_path, recent_documents
 from doculens_ui import ASSETS, INK, CORAL, go_to, navigation, page_header, kpi, pill, recent_file
 from smart_search import search_contracts, words as smart_words
-from document_viewer import matching_pairs, matched_table, show_pdf, viewer_key, text_match_pages
+from document_viewer import matching_pairs, matched_table, show_pdf, viewer_key, text_match_pages, verified_preview_pages
 
 try:                                   # Member 1's offset-based highlighter (same folder)
     from highlighting import highlight_pdf
@@ -252,6 +252,42 @@ def render_result(engine, r, rank, label):
                 show_pdf(str(pdf_file), key=key, match_pages=pages, terms=terms)
 
 
+
+# Search form clearing and bounded result rendering (no model/cache reset).
+def clear_search(kind):
+    keys = ("last", "advanced_result_page") if kind == "advanced" else ("smart_last", "smart_result_page")
+    for key in keys:
+        st.session_state.pop(key, None)
+    if kind == "advanced":
+        st.session_state["advanced_query"] = ""
+        for i in range(2):
+            st.session_state[f"filter_value_{i}"] = ""
+    else:
+        st.session_state["smart_query"] = ""
+
+
+def paginated_results(rows, key, page_size=10):
+    """Render navigation only; never rerun retrieval on a page change."""
+    count = len(rows)
+    if not count:
+        return []
+    pages = (count + page_size - 1) // page_size
+    if pages == 1:
+        return list(enumerate(rows, 1))
+    if st.session_state.get(key) not in range(1, pages + 1):
+        st.session_state[key] = 1
+    def move(delta):
+        st.session_state[key] = max(1, min(pages, st.session_state[key] + delta))
+    a, b, c = st.columns([1, 3, 1], vertical_alignment="bottom")
+    page = b.selectbox("Results page", list(range(1, pages + 1)), key=key,
+                       format_func=lambda n: f"Page {n} of {pages}")
+    a.button("Previous results", key=key+"_prev", disabled=page==1, on_click=move, args=(-1,), width="stretch")
+    c.button("Next results", key=key+"_next", disabled=page==pages, on_click=move, args=(1,), width="stretch")
+    start = (page - 1) * page_size
+    stop = min(start + page_size, count)
+    st.caption(f"Showing contracts {start + 1}–{stop} of {count} selected results.")
+    return list(enumerate(rows[start:stop], start + 1))
+
 # ------------------------------------------------------------------ search tab
 def search_tab():
     with closing(sqlite3.connect(DB_PATH)) as con:
@@ -274,7 +310,7 @@ def search_tab():
     with st.form("search_form"):
         c1, c2, c3 = st.columns([2, 4, 2])
         label = c1.selectbox("Search by", labels + [ALL, TEXT], format_func=lambda x: LABEL_NAMES[x])
-        query = c2.text_input("Search query", placeholder="e.g. product supply contract")
+        query = c2.text_input("Search query", placeholder="e.g. product supply contract", key="advanced_query")
         split = c3.selectbox("Contracts", splits)
         with st.expander("Additional entity filters (optional, all must match)"):
             filters = []
@@ -284,10 +320,15 @@ def search_tab():
                 fvalue = b.text_input(f"Filter {i+1} value", key=f"filter_value_{i}")
                 if flabel and fvalue.strip():
                     filters.append((flabel, fvalue))
-        max_docs = st.slider("Maximum results to show", 5, 50, 15, step=5)
-        submitted = st.form_submit_button("Search", type="primary")
+        result_limit = st.selectbox("Maximum results to show", [5,10,15,20,25,30,35,40,45,50,"All"], index=2, key="advanced_limit")
+        max_docs = None if result_limit == "All" else result_limit
+        a, b = st.columns(2)
+        submitted = a.form_submit_button("Search", type="primary", width="stretch")
+        b.form_submit_button("Clear search", on_click=clear_search, args=("advanced",), width="stretch")
     st.caption("Hints: " + "  |  ".join(f"{LABEL_NAMES[k]}: {HINTS[k]}" for k in labels))
 
+    if submitted:
+        st.session_state.pop("advanced_result_page", None)
     if submitted and query.strip():
         use_split = None if split == "all" else split
         try:
@@ -296,13 +337,13 @@ def search_tab():
             st.warning(f"The similarity model is not available ({type(exc).__name__}). "
                        "Showing exact matches only.")
             out = run_search(engine, label, query, split=use_split, max_docs=max_docs, filters=filters, use_semantic=False)
-        st.session_state["last"] = {"label": label, "query": query, "split": split, "source": source, "out": out, "filters": filters, "version": 2}
+        st.session_state["last"] = {"label": label, "query": query, "split": split, "source": source, "out": out, "filters": filters, "version": 3}
     elif submitted:
         st.session_state.pop("last", None)
         st.warning("Please type something to search for.")
 
     last = st.session_state.get("last")
-    if last and ("total" not in last.get("out", {}) or last.get("version") != 2):
+    if last and ("total" not in last.get("out", {}) or last.get("version") != 3):
         st.session_state.pop("last", None)
         last = None
     if last and last.get("source") == source:
@@ -310,10 +351,10 @@ def search_tab():
         if last.get("filters"):
             st.caption("Additional exact filters: " + " AND ".join(f"{LABEL_NAMES[k]} = {v}" for k,v in last["filters"]))
         if out["mode"] == "TEXT":
-            st.success(f"Full-text match: {out['total']} contract(s) containing '{last['query']}'. Showing {len(out['results'])}.")
+            st.success(f"Full-text match: {out['total']} contract(s) containing '{last['query']}'. Selected {len(out['results'])} for display.")
         elif out["mode"] == "EXACT":
             st.success(f"Exact match: {out['total']} contract(s) with {shown_label.lower()} "
-                       f"matching '{last['query']}'. Showing {len(out['results'])}.")
+                       f"matching '{last['query']}'. Selected {len(out['results'])} for display.")
         elif out["mode"] == "SIMILAR":
             st.warning(f"No exact match for '{last['query']}'. Showing similar {shown_label.lower()} values:")
             columns = (["Category", "Similar value", "Similarity", "Contracts"] if last["label"] == ALL else ["Similar value", "Similarity", "Contracts"])
@@ -322,7 +363,7 @@ def search_tab():
         else:
             st.error(f"No matching {shown_label.lower()} found for '{last['query']}' with the selected filters.")
 
-        for rank, r in enumerate(out["results"], start=1):
+        for rank, r in paginated_results(out["results"], "advanced_result_page"):
             render_result(engine, r, rank, last["label"])
 
 
@@ -337,6 +378,7 @@ SMART_EXAMPLES = (
 def set_smart_example(query):
     st.session_state["smart_query"] = query
     st.session_state.pop("smart_last", None)
+    st.session_state.pop("smart_result_page", None)
 
 
 def smart_tab():
@@ -351,15 +393,18 @@ def smart_tab():
             a,b = st.columns([2,1])
             scope = a.selectbox("Collection", ["all","development","evaluation","uploaded"], key="smart_scope",
                                 format_func=lambda x: {"all":"All contracts","development":"Development","evaluation":"Evaluation","uploaded":"Uploaded contracts"}[x])
-            limit = b.selectbox("Results to show", [5,10,20], key="smart_limit")
+            limit = b.selectbox("Results to show", [5,10,20,"All"], key="smart_limit")
             with st.expander("Search options"):
-                strict = st.checkbox("Require all recognised entity criteria", value=False, key="smart_strict",
-                                     help="Only applies to recognised entities. Other descriptive terms are ranked, not enforced.")
-                semantic = st.checkbox("Use semantic passage reranking", value=True, key="smart_semantic",
-                                       help="Reuses MiniLM on at most 20 shortlisted passages; turn off if cloud resources are limited.")
-            submitted = st.form_submit_button("Find contracts", type="primary")
+                strict = st.checkbox("Match all identified entities", value=False, key="smart_strict",
+                                     help="Exclude contracts missing any recognised agreement type, party, agreement date or jurisdiction. Other descriptive terms are ranked, not enforced.")
+                semantic = st.checkbox("Rank by contextual meaning", value=True, key="smart_semantic",
+                                       help="Use MiniLM to reorder the top 20 candidates by passage similarity. Remaining results retain entity and keyword ranking. Turn off for faster search.")
+            a, b = st.columns(2)
+            submitted = a.form_submit_button("Find contracts", type="primary", width="stretch")
+            b.form_submit_button("Clear search", on_click=clear_search, args=("smart",), width="stretch")
     if submitted:
         st.session_state.pop("smart_last", None)
+        st.session_state.pop("smart_result_page", None)
         if not query.strip():
             st.warning("Enter a description of the contract you want to find.")
         else:
@@ -369,11 +414,12 @@ def smart_tab():
                     embed = get_engine(DB_PATH, "ner_model")._embed if semantic else None
                     out = search_contracts(DB_PATH, query, split=None if scope=="all" else scope,
                                            limit=limit, require_all=strict, embed_fn=embed)
-                st.session_state["smart_last"] = {"query":query,"out":out,"scope":scope,"strict":strict,"semantic":semantic}
+                st.session_state["smart_last"] = {"query":query,"out":out,"scope":scope,"strict":strict,"semantic":semantic,"version":2}
             except Exception as exc:
                 st.error(f"Smart Search could not complete ({type(exc).__name__}). Try a shorter query or disable semantic reranking.")
     last = st.session_state.get("smart_last")
-    if not last:
+    if not last or last.get("version") != 2:
+        st.session_state.pop("smart_last", None)
         return
     out = last["out"]
     st.subheader("Search results")
@@ -395,15 +441,15 @@ def smart_tab():
     if out["semantic_error"]:
         st.warning("Semantic reranking was unavailable. Showing entity and keyword ranking instead.")
     elif out["semantic_used"]:
-        st.caption("Ranking: recognised entity coverage + keyword relevance + MiniLM passage similarity.")
+        st.caption(f"Top {out['semantic_shortlist_count']} candidates reranked using MiniLM passage similarity. Any remaining candidates retain entity and keyword ranking; their scores are not directly comparable with reranked scores.")
     else:
         st.caption("Ranking: recognised entity coverage + keyword relevance.")
     if not out["results"]:
         st.info("No relevant contracts found with these settings. Try another description or turn off strict matching.")
         return
-    st.caption(f"Showing up to {len(out['results'])} ranked contracts from {out['candidate_count']} candidates. Relevance scores are heuristic, not accuracy or confidence.")
+    st.caption(f"{out['candidate_count']} candidates found; {len(out['results'])} selected for display. Relevance scores are heuristic, not accuracy or confidence.")
     engine = get_engine(DB_PATH, "ner_model")
-    for rank, r in enumerate(out["results"], 1):
+    for rank, r in paginated_results(out["results"], "smart_result_page"):
         smart_result(engine, r, rank, criteria, last["query"])
 
 
@@ -458,21 +504,24 @@ def smart_result(engine, r, rank, criteria, query):
             # Restrict literal keyword highlighting to distinctive matched words;
             # entity spans use the existing offsets wherever available.
             entity_words={w for _,v in pairs for w in smart_words(v)}
-            terms=tuple(t for t in r["matched_terms"] if t not in entity_words)[:6]
+            keywords=tuple(t for t in r["matched_terms"] if t not in entity_words)[:6]
+            # Repeated entity mentions on other pages do not have stored NER offsets.
+            # Include both stored values and recognised query aliases, even when offsets worked.
+            aliases=tuple(criteria[i].query_text for i in matches)
+            terms=tuple(dict.fromkeys((*keywords, *(v for _,v in pairs), *aliases)))
             ents=entity_offsets(engine,did,ALL,set(),False,pairs,()) if highlight_pdf is not None else ()
             try:
                 if ents:
                     pdf_bytes,n_ok,n_failed,_=offset_highlight(DB_PATH,str(pdf),did,ents,preview_pages=())
                     st.caption(f"{n_ok} entity spans annotated at stored offsets; {n_failed} unavailable. Query keywords are highlighted on the displayed page.")
-                    if n_failed:
-                        terms=tuple(dict.fromkeys((*terms,*(v for _,v in pairs))))
-                    show_pdf(pdf_bytes,key=key,match_pages=r["match_pages"],terms=terms)
+                    verified, evidence = verified_preview_pages(pdf_bytes, terms, r["match_pages"])
+                    show_pdf(pdf_bytes,key=key,match_pages=verified,evidence_pages=evidence,terms=terms)
                     if n_ok:
                         st.download_button("Download entity-highlighted PDF",pdf_bytes,file_name=did+"_highlighted.pdf",mime="application/pdf",key=key+"_download")
                 else:
-                    terms=tuple(dict.fromkeys((*terms,*(v for _,v in pairs))))
-                    show_pdf(str(pdf),key=key,match_pages=r["match_pages"],terms=terms)
-                st.caption("Evidence pages and entity locations are navigation hints; review the source contract to confirm the meaning.")
+                    verified, evidence = verified_preview_pages(str(pdf), terms, r["match_pages"])
+                    show_pdf(str(pdf),key=key,match_pages=verified,evidence_pages=evidence,terms=terms)
+                st.caption("Match marks a verified highlight on a suggested page; Evidence marks supporting text without a locatable PDF highlight. Literal highlights are preview-only; downloaded entity-highlighted PDFs retain stored-offset annotations.")
             except Exception as exc:
                 st.warning(f"PDF preview unavailable ({type(exc).__name__}). Open the original via Contract Library.")
 

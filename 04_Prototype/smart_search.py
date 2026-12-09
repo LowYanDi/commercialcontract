@@ -177,7 +177,7 @@ def search_contracts(db_path, query, *, split=None, limit=5, require_all=False, 
     # Keep query cost bounded. Ignore punctuation and one-letter query noise.
     terms = set(sorted(t for t in terms if len(t)>1)[:60])
     if not query or not terms:
-        return dict(criteria=[],results=[],candidate_count=0,semantic_used=False,semantic_error=None,reason='Enter a more specific contract description.')
+        return dict(criteria=[],results=[],candidate_count=0,semantic_used=False,semantic_error=None,semantic_shortlist_count=0,reason='Enter a more specific contract description.')
     with closing(sqlite3.connect(db_path)) as con:
         con.row_factory = sqlite3.Row
         # One transaction gives a coherent snapshot during concurrent mutations.
@@ -229,8 +229,10 @@ def search_contracts(db_path, query, *, split=None, limit=5, require_all=False, 
                 ranked.append(dict(**docs[doc],score=score,entity_coverage=coverage,lexical=lexical,semantic=None,criteria_matches=matches[doc],top_pages=[p for _,p in top]))
         ranked.sort(key=lambda d:(-d['score'],d['document_id']))
         candidate_count=len(ranked)
-        # Bounded shortlist and evidence extraction (at most two passages per candidate).
-        ranked=ranked[:20]
+        # Keep all candidates when requested. Only the first 20 may be reranked.
+        # Extract at most two short passages per retained document.
+        result_limit = candidate_count if limit is None or limit == 'All' else max(1, int(limit))
+        ranked = ranked[:max(result_limit, 20 if embed_fn else 0)]
         for d in ranked:
             pages = d['top_pages'] or [e['page_number'] for vals in d['criteria_matches'].values() for e in vals if e['page_number']][:1] or [1]
             evidence=[]
@@ -243,20 +245,25 @@ def search_contracts(db_path, query, *, split=None, limit=5, require_all=False, 
             d['matched_pairs']=sorted({(e['label'],e['text']) for vals in d['criteria_matches'].values() for e in vals})
             d['match_pages']=sorted({e['page_number'] for vals in d['criteria_matches'].values() for e in vals if e['page_number']} | {p for p,_ in evidence})
             d['matched_terms']=sorted(doc_terms[d['document_id']], key=lambda t:(-idf[t],t))
-    semantic_used=False; semantic_error=None
+    semantic_used=False; semantic_error=None; semantic_shortlist_count=0
     if embed_fn and ranked:
         try:
-            texts=[query]+[d['evidence'][0][1] if d['evidence'] else d['filename'] for d in ranked]
+            shortlist = ranked[:20]
+            texts=[query]+[d['evidence'][0][1] if d['evidence'] else d['filename'] for d in shortlist]
             v=np.asarray(embed_fn(texts),dtype=np.float32)
             if v.ndim!=2 or v.shape[0]!=len(texts) or not np.isfinite(v).all():
                 raise ValueError('Invalid embedding shape or values')
             v=v/np.maximum(np.linalg.norm(v,axis=1,keepdims=True),1e-9)
             sims=np.clip(v[1:]@v[0],0,1)
-            for d,s in zip(ranked,sims):
+            for d,s in zip(shortlist,sims):
                 d['semantic']=float(s)
                 d['score']=(.65*d['entity_coverage']+.20*d['lexical']+.15*float(s) if criteria else .70*d['lexical']+.30*float(s))
-            ranked.sort(key=lambda d:(-d['score'],d['document_id']))
+            # Compare semantic scores only within the reranked shortlist.
+            # The remaining candidates keep their original lexical/entity order.
+            shortlist.sort(key=lambda d:(-d['score'],d['document_id']))
+            ranked = shortlist + ranked[len(shortlist):]
+            semantic_shortlist_count=len(shortlist)
             semantic_used=True
         except Exception as exc:
             semantic_error=type(exc).__name__
-    return dict(criteria=criteria,results=ranked[:max(1,min(20,int(limit)))],candidate_count=candidate_count,semantic_used=semantic_used,semantic_error=semantic_error,reason=None)
+    return dict(criteria=criteria,results=ranked[:result_limit],candidate_count=candidate_count,semantic_used=semantic_used,semantic_error=semantic_error,semantic_shortlist_count=semantic_shortlist_count,reason=None)

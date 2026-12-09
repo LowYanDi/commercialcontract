@@ -42,6 +42,25 @@ def text_match_pages(pdf_path, terms):
         return tuple(i for i, page in enumerate(doc, 1) if _rectangles(page, terms))
 
 
+
+def verified_preview_pages(pdf, terms, candidate_pages):
+    """Separate actual visible highlights from evidence-only navigation hints.
+
+    Inspect only shortlisted evidence/entity pages; no image rendering here.
+    Existing offset annotations are checked on the annotated PDF itself.
+    """
+    doc = (pymupdf.open(stream=pdf, filetype='pdf') if isinstance(pdf, bytes)
+           else pymupdf.open(str(pdf)))
+    with doc:
+        candidates = sorted({int(p) for p in candidate_pages if 1 <= int(p) <= len(doc)})
+        matches = []
+        for number in candidates:
+            page = doc[number - 1]
+            annotated = any(a.type[0] == pymupdf.PDF_ANNOT_HIGHLIGHT for a in (page.annots() or ()))
+            if annotated or _rectangles(page, terms):
+                matches.append(number)
+        return tuple(matches), tuple(p for p in candidates if p not in matches)
+
 def render_page(doc, number, terms=(), dpi=110):
     """Render one page, optionally adding transient literal-text highlights."""
     if not 1 <= number <= len(doc):
@@ -57,7 +76,7 @@ def viewer_key(*parts):
     return sha256(repr(parts).encode('utf-8')).hexdigest()[:20]
 
 
-def show_pdf(pdf, *, key, match_pages=(), terms=(), dpi=110):
+def show_pdf(pdf, *, key, match_pages=(), evidence_pages=(), terms=(), dpi=110):
     """Native page selector with Previous/Next; open one PDF and render one page.
 
     pdf is a path or the annotated PDF bytes from the existing offset highlighter.
@@ -73,8 +92,9 @@ def show_pdf(pdf, *, key, match_pages=(), terms=(), dpi=110):
             return
         matches = sorted({int(p) for p in match_pages if 1 <= int(p) <= count})
         match_set = set(matches)
+        evidence_set = {int(p) for p in evidence_pages if 1 <= int(p) <= count} - match_set
         state_key = f'{key}_page'
-        default = matches[0] if matches else 1
+        default = matches[0] if matches else min(evidence_set, default=1)
         if st.session_state.get(state_key) not in range(1, count + 1):
             st.session_state[state_key] = default
 
@@ -83,17 +103,21 @@ def show_pdf(pdf, *, key, match_pages=(), terms=(), dpi=110):
 
         prev, selector, nxt = st.columns([1, 3, 1], vertical_alignment='bottom')
         page = selector.selectbox('Page number', list(range(1, count + 1)), key=state_key,
-                                  format_func=lambda p: f'Page {p} of {count}' + (' · Match' if p in match_set else ''))
+                                  format_func=lambda p: f'Page {p} of {count}' + (' · Match' if p in match_set else ' · Evidence' if p in evidence_set else ''))
         prev.button('Previous', key=f'{key}_prev', disabled=page == 1,
                     on_click=move, args=(-1,), width='stretch')
         nxt.button('Next', key=f'{key}_next', disabled=page == count,
                    on_click=move, args=(1,), width='stretch')
         if matches:
             st.caption('Matched pages: ' + ', '.join(map(str, matches)))
+        if evidence_set:
+            st.caption('Evidence pages (no locatable highlight): ' + ', '.join(map(str, sorted(evidence_set))))
         image, hits = render_page(doc, page, terms, dpi)
         caption = f'Page {page} of {count}'
         if page in match_set:
             caption += ' · Matched page'
+        elif page in evidence_set:
+            caption += ' · Supporting evidence; no locatable highlight'
         if terms and hits:
             caption += f' · {hits} text highlight(s)'
         st.image(image, caption=caption)
