@@ -34,6 +34,7 @@ from refined_search import ALL, TEXT, run_search
 from management import stats, browse, delete_uploaded, original_path, recent_documents
 from doculens_ui import ASSETS, INK, CORAL, go_to, navigation, page_header, kpi, pill, recent_file
 from smart_search import search_contracts, words as smart_words
+from contract_insights import document_summary, relevance_breakdown
 from document_viewer import matching_pairs, matched_table, show_pdf, viewer_key, text_match_pages, verified_preview_pages
 
 try:                                   # Member 1's offset-based highlighter (same folder)
@@ -172,8 +173,84 @@ def doc_info(engine, document_id):
     with closing(sqlite3.connect(DB_PATH)) as con:
         con.row_factory = sqlite3.Row
         return con.execute(
-            "SELECT document_id, filename, pdf_path, n_pages, split FROM documents WHERE document_id = ?", (document_id,)
+            "SELECT document_id, filename, pdf_path, n_pages, split, text_hash FROM documents WHERE document_id = ?", (document_id,)
         ).fetchone()
+
+
+# ------------------------------------------------------------------ explainability and on-demand summaries
+@st.cache_data(show_spinner=False, max_entries=12)
+def cached_contract_summary(db_path, document_id, text_hash):
+    return document_summary(db_path, document_id, text_hash)
+
+
+def show_score_breakdown(result, criteria, key):
+    if not st.toggle("Why this result? · Relevance score breakdown", key=key+"_explain"):
+        return
+    details = relevance_breakdown(result, criteria)
+    with st.container(border=True):
+        st.markdown("**How the relevance score is calculated**")
+        rows = []
+        for part in details["parts"]:
+            rows.append({"Component": part["component"], "Score": f"{part['value']:.4f}",
+                         "Weight": f"{part['weight']:.0%}", "Contribution": f"{part['contribution']:.4f}"})
+        st.dataframe(pd.DataFrame(rows), hide_index=True)
+        calculation = " + ".join(f"{p['weight']:.2f} × {p['value']:.4f}" for p in details["parts"])
+        st.markdown(f"**Relevance = {details['total']:.4f}**")
+        st.caption(calculation + f" ≈ {details['total']:.4f} (displayed as {result['score']:.2f})")
+        if details["criteria"]:
+            st.markdown("**Weighted entity coverage**")
+            st.dataframe(pd.DataFrame([{"Category": LABEL_NAMES[c["label"]], "Criterion": c["requested"],
+                "Weight": c["weight"], "Status": "Matched" if c["matched"] else "Not matched"}
+                for c in details["criteria"]]), hide_index=True)
+            st.caption(f"Matched weight / total weight = {details['matched_weight']:g} / {details['available_weight']:g} = {result['entity_coverage']:.4f}. Each recognised criterion is counted once.")
+        else:
+            st.caption("No entity criteria were identified, so ranking uses content only.")
+        st.caption("Keyword relevance combines best-page BM25 (60%) and IDF-weighted query-term coverage (40%).")
+        if details["semantic"]:
+            st.caption("Semantic similarity is clipped cosine similarity between the query and the first supporting passage (filename fallback if no passage). This result was in the top-20 reranking shortlist.")
+        else:
+            st.caption("Semantic reranking was not applied to this result. It may be disabled, unavailable or outside the top-20 shortlist.")
+        st.caption("Manually chosen weights · heuristic relevance, not confidence or accuracy. Rounded components may not sum exactly to the displayed score.")
+
+
+def show_contract_insights(document_id, context):
+    # Read the current identity before rendering cached results (IDs can be reused).
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        row = con.execute("SELECT text_hash, n_pages FROM documents WHERE document_id=?", (document_id,)).fetchone()
+    if not row:
+        return
+    text_hash, n_pages = row
+    key = "insights_" + viewer_key(context, document_id, text_hash)
+    if not st.toggle("Contract Insights · Generate extractive summary", key=key):
+        return
+    with st.container(border=True):
+        st.markdown("**Contract Insights**")
+        st.caption("NER-based overview and key sentences selected from the original extracted text.")
+        with closing(sqlite3.connect(DB_PATH)) as con:
+            entities = con.execute("SELECT label,text FROM entities WHERE document_id=? AND source='ner_model' ORDER BY page_number, start_char", (document_id,)).fetchall()
+        overview = []
+        for label in ("AGREEMENT_TYPE", "CONTRACT_PARTY", "AGREEMENT_DATE", "JURISDICTION"):
+            values = list(dict.fromkeys(text for category,text in entities if category == label))
+            overview.append({"Field":LABEL_NAMES[label], "Value":"; ".join(values) if values else "Not recognised"})
+        overview.append({"Field":"Document length", "Value":f"{n_pages} page(s)"})
+        st.dataframe(pd.DataFrame(overview), hide_index=True)
+        st.markdown("**Extractive summary**")
+        try:
+            with st.spinner("Selecting important sentences using TextRank…"):
+                out = cached_contract_summary(DB_PATH, document_id, text_hash)
+        except Exception as exc:
+            st.warning(f"Summary unavailable ({type(exc).__name__}). The original document remains available.")
+            return
+        if not out["sentences"]:
+            st.info("Not enough complete extracted sentences for a reliable extractive overview. Browse the original PDF instead.")
+            return
+        for i, sentence in enumerate(out["sentences"], 1):
+            st.caption(f"{i}. Source page {sentence['page']} · Extracted text")
+            st.html(f'<div style="border-left:3px solid #E58E7D;padding:.25rem .85rem;line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap">{escape(sentence["text"])}</div>')
+        st.caption(f"TextRank · {out['ranked_count']} of {out['candidate_count']} unique eligible sentences ranked · {len(out['sentences'])} selected. Use the PDF page navigator to verify the source.")
+        if out["ranked_count"] < out["candidate_count"]:
+            st.caption("For longer contracts, the candidate pool is evenly sampled across the document before ranking.")
+        st.caption("Extractive overview only. Important clauses may be omitted; PDF/OCR text and sentence boundaries may be imperfect. This is not legal advice or a comprehensive review.")
 
 
 # ------------------------------------------------------------------ result rendering
@@ -218,6 +295,7 @@ def render_result(engine, r, rank, label):
             if table_pairs and not table.empty:
                 st.caption("Coral cells indicate matched search or filter entities.")
 
+        show_contract_insights(r["document_id"], "advanced")
         if pdf_file.is_file() and st.toggle("Show highlighted PDF pages", key=f"hl_{r['document_id']}"):
             use_offsets = label != TEXT and highlight_pdf is not None and engine.source == "ner_model"
             pairs = r.get("matched_pairs", ())
@@ -398,7 +476,7 @@ def smart_tab():
                 strict = st.checkbox("Must match all identified entities", value=False, key="smart_strict",
                                      help="Exclude contracts missing any recognised agreement type, party, agreement date or jurisdiction. Other descriptive terms are ranked, not enforced.")
                 semantic = st.checkbox("Use semantic similarity", value=True, key="smart_semantic",
-                                       help="Use MiniLM to reorder the top 20 candidates by passage similarity. Remaining results retain entity and keyword ranking. Turn off for faster search.")
+                                       help="Improve ranking based on the meaning of the query and supporting passages. Only the top 20 candidates are reranked using MiniLM; remaining candidates keep their original ranking.")
             a, b = st.columns(2)
             submitted = a.form_submit_button("Find contracts", type="primary", width="stretch")
             b.form_submit_button("Clear search", on_click=clear_search, args=("smart",), width="stretch")
@@ -483,6 +561,7 @@ def smart_result(engine, r, rank, criteria, query):
             st.dataframe(pd.DataFrame(rows),hide_index=True)
             if len(matches)<len(criteria):
                 st.caption("Partial match — some recognised conditions are missing from the stored predictions.")
+        show_score_breakdown(r, criteria, key)
         st.markdown("**Extracted entities**")
         table=doc_entities(engine,did)
         if not table.empty:
@@ -495,6 +574,7 @@ def smart_result(engine, r, rank, criteria, query):
             st.html(f'<p style="overflow-wrap:anywhere;line-height:1.6">{escape(passage)}</p>')
         if r["matched_terms"]:
             st.caption("Matched query words: " + ", ".join(r["matched_terms"][:15]))
+        show_contract_insights(did, key)
         st.button("Open in Contract Library", key=key+"_library", on_click=go_to, args=("Contract Library",did))
         pdf=find_pdf(info["pdf_path"])
         if not pdf.is_file():
@@ -593,6 +673,7 @@ def upload_tab():
     st.dataframe(pd.DataFrame([{"Label": LABEL_NAMES.get(e["label"], e["label"]), "Value": e["text"],
                                 "Page": e["page_number"], "Confidence": round(e.get("confidence", 0), 2)}
                                for e in result["entities"]]), hide_index=True)
+    show_contract_insights(result["document_id"], "upload")
     pdf_file = find_pdf(result["pdf_path"])
     if pdf_file.is_file() and st.toggle("Show PDF preview", value=True, key=f"upload_preview_{result['document_id']}"):
         key = viewer_key("upload", result["document_id"], pdf_file.stat().st_mtime_ns)
@@ -621,6 +702,7 @@ def refresh_document_views():
         get_engine(DB_PATH, source).clear_cache()
     offset_highlight.clear()
     cached_text_match_pages.clear()
+    cached_contract_summary.clear()
     st.session_state.pop("last", None)
     st.session_state.pop("smart_last", None)
 
@@ -678,6 +760,7 @@ def manage_tab():
         st.warning("No stored NER entities were found for this contract.")
     else:
         st.dataframe(entity_table, hide_index=True)
+    show_contract_insights(selected, "library")
     pdf = find_pdf(r["pdf_path"])
     # Only read PDF bytes when a user opens the preview/download section.
     if st.toggle("Show PDF preview and download", key=f"manage_preview_{selected}"):
