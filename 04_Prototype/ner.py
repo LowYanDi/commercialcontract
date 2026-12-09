@@ -348,8 +348,15 @@ class ContractNER:
                 n_eval = norm_party_key(span_clean_ws)
                 if len(n_eval) < 2 or n_eval in PARTY_STOPWORDS or norm_text(span_clean_ws) in PARTY_STOPWORDS:
                     continue
-                if GENERIC_ROLE_REGEX.match(span_clean_ws) or STATE_CORP_REGEX.match(span_clean_ws):
+                if GENERIC_ROLE_REGEX.match(span_clean_ws):
                     continue
+
+                if STATE_CORP_REGEX.match(span_clean_ws):
+                    if (
+                        re.match(r"^(?:a|an)\s+", span_clean_ws, re.I)
+                        or re.search(r"\b(?:a|an)\s*$", before_l)
+                    ):
+                        continue
                 if STOCK_EXCHANGE_REGEX.search(span_clean_ws):
                     continue
                 if re.fullmatch(r'[A-Z0-9]{2,5}', span_clean_ws) and not re.search(LEGAL_SUFFIXES, span_clean_ws, re.I):

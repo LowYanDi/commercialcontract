@@ -6,3 +6,6 @@ pandas
 numpy
 pymupdf
 python-dateutil
+gliner
+protobuf
+tiktoken
