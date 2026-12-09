@@ -9,7 +9,7 @@ Settings (environment variables, optional):
     DMS_DB    path to contracts.db            (default: contracts.db next to this file)
     DMS_ROOT  project folder with 01_Dataset  (default: parent of this file's folder)
 
-Doculens: four views with sidebar navigation, live dashboard and recent uploads.
+Doculens: five views with sidebar navigation, live dashboard and recent uploads.
 Uploads require GLiNER and PyTorch; deletion requires DMS_DELETE_PASSWORD.
 
 Needs: streamlit, pandas, pymupdf, sentence-transformers (see requirements.txt;
@@ -19,6 +19,7 @@ import importlib.util
 import hmac
 import threading
 from contextlib import closing
+from html import escape
 import os
 import sqlite3
 import unicodedata
@@ -32,6 +33,7 @@ from search import LABELS, ContractSearch
 from refined_search import ALL, TEXT, run_search
 from management import stats, browse, delete_uploaded, original_path, recent_documents
 from doculens_ui import ASSETS, INK, CORAL, go_to, navigation, page_header, kpi, pill, recent_file
+from smart_search import search_contracts, words as smart_words
 from document_viewer import matching_pairs, matched_table, show_pdf, viewer_key, text_match_pages
 
 try:                                   # Member 1's offset-based highlighter (same folder)
@@ -324,6 +326,157 @@ def search_tab():
             render_result(engine, r, rank, last["label"])
 
 
+# ------------------------------------------------------------------ natural-language search
+SMART_EXAMPLES = (
+    ("Vaccine supply", "Find a supply agreement between SutroVax and Sutro Biopharma signed in May 2018 involving vaccine manufacturing and governed by California law."),
+    ("Event sponsorship", "Find an event sponsorship agreement between Newegg and Allied Esports International signed on February 1, 2019, governed by California."),
+    ("Football sponsorship", "NFL football stadium sponsorship and advertising rights for a restaurant chain"),
+)
+
+
+def set_smart_example(query):
+    st.session_state["smart_query"] = query
+    st.session_state.pop("smart_last", None)
+
+
+def smart_tab():
+    st.caption("A document discovery assistant, not a legal-answer chatbot. Search using names, dates, topics or a description of the contract.")
+    with st.container(border=True, key="doc_surface_smart_query"):
+        st.markdown("**Try an example**")
+        for col, (name, example) in zip(st.columns(3), SMART_EXAMPLES):
+            col.button(name, key="smart_example_"+name, width="stretch", on_click=set_smart_example, args=(example,))
+        with st.form("smart_form"):
+            query = st.text_area("Describe your contract", key="smart_query", max_chars=600, height=110,
+                                 placeholder="e.g. Find a supply agreement signed in May 2018 involving vaccine manufacturing...")
+            a,b = st.columns([2,1])
+            scope = a.selectbox("Collection", ["all","development","evaluation","uploaded"], key="smart_scope",
+                                format_func=lambda x: {"all":"All contracts","development":"Development","evaluation":"Evaluation","uploaded":"Uploaded contracts"}[x])
+            limit = b.selectbox("Results to show", [5,10,20], key="smart_limit")
+            with st.expander("Search options"):
+                strict = st.checkbox("Require all recognised entity criteria", value=False, key="smart_strict",
+                                     help="Only applies to recognised entities. Other descriptive terms are ranked, not enforced.")
+                semantic = st.checkbox("Use semantic passage reranking", value=True, key="smart_semantic",
+                                       help="Reuses MiniLM on at most 20 shortlisted passages; turn off if cloud resources are limited.")
+            submitted = st.form_submit_button("Find contracts", type="primary")
+    if submitted:
+        st.session_state.pop("smart_last", None)
+        if not query.strip():
+            st.warning("Enter a description of the contract you want to find.")
+        else:
+            try:
+                with st.spinner("Matching entities and contract text, then ranking relevant documents…"):
+                    # Use the same cached model as Advanced Search. Do not load GLiNER for queries.
+                    embed = get_engine(DB_PATH, "ner_model")._embed if semantic else None
+                    out = search_contracts(DB_PATH, query, split=None if scope=="all" else scope,
+                                           limit=limit, require_all=strict, embed_fn=embed)
+                st.session_state["smart_last"] = {"query":query,"out":out,"scope":scope,"strict":strict,"semantic":semantic}
+            except Exception as exc:
+                st.error(f"Smart Search could not complete ({type(exc).__name__}). Try a shorter query or disable semantic reranking.")
+    last = st.session_state.get("smart_last")
+    if not last:
+        return
+    out = last["out"]
+    st.subheader("Search results")
+    with st.chat_message("user"):
+        st.html(f'<p style="overflow-wrap:anywhere;white-space:pre-wrap">{escape(last["query"])}</p>')
+    if out["reason"]:
+        st.info(out["reason"])
+        return
+    criteria = out["criteria"]
+    with st.container(border=True, key="doc_surface_smart_criteria"):
+        st.markdown("**Recognised search criteria**")
+        if criteria:
+            st.dataframe(pd.DataFrame([{"Category":LABEL_NAMES[c.label], "Query criterion":c.query_text} for c in criteria]), hide_index=True)
+        else:
+            st.caption("No known entity criteria identified. Ranking uses descriptive document content.")
+        st.caption("Dates are interpreted as agreement dates; unrecognised terms are searched as content. Results are ranked, not guaranteed to satisfy every condition.")
+        if last["strict"]:
+            st.caption("Strict mode: every recognised entity criterion must match. This does not enforce all descriptive content or unknown entities.")
+    if out["semantic_error"]:
+        st.warning("Semantic reranking was unavailable. Showing entity and keyword ranking instead.")
+    elif out["semantic_used"]:
+        st.caption("Ranking: recognised entity coverage + keyword relevance + MiniLM passage similarity.")
+    else:
+        st.caption("Ranking: recognised entity coverage + keyword relevance.")
+    if not out["results"]:
+        st.info("No relevant contracts found with these settings. Try another description or turn off strict matching.")
+        return
+    st.caption(f"Showing up to {len(out['results'])} ranked contracts from {out['candidate_count']} candidates. Relevance scores are heuristic, not accuracy or confidence.")
+    engine = get_engine(DB_PATH, "ner_model")
+    for rank, r in enumerate(out["results"], 1):
+        smart_result(engine, r, rank, criteria, last["query"])
+
+
+def smart_result(engine, r, rank, criteria, query):
+    did = r["document_id"]
+    # Check identity as well as ID: uploaded IDs can be reused after deletion.
+    with closing(sqlite3.connect(DB_PATH)) as con:
+        current = con.execute("SELECT text_hash FROM documents WHERE document_id=?", (did,)).fetchone()
+    if not current or current[0] != r["text_hash"]:
+        st.info(f"{did} has changed or been removed. Run the search again for current results.")
+        return
+    info = doc_info(engine, did)
+    if info is None:
+        return
+    matches = r["criteria_matches"]
+    summary = f"{len(matches)}/{len(criteria)} recognised criteria" if criteria else "Content match"
+    key = "smart_" + viewer_key(did, r["text_hash"], query)
+    with st.expander(f"{rank}. {did} · {summary} · Relevance {r['score']:.2f}", expanded=rank==1):
+        st.text(info["filename"])
+        st.caption(f"{info['n_pages']} page(s) · {info['split']} collection")
+        a,b,c = st.columns(3)
+        a.metric("Recognised criteria", f"{len(matches)}/{len(criteria)}" if criteria else "—")
+        b.metric("Keyword relevance", f"{r['lexical']:.2f}")
+        c.metric("Passage similarity", f"{r['semantic']:.2f}" if r['semantic'] is not None else "—")
+        if criteria:
+            rows=[]
+            for i, crit in enumerate(criteria):
+                values=list(dict.fromkeys(e["text"] for e in matches.get(i,[])))
+                rows.append({"Category":LABEL_NAMES[crit.label],"Requested":crit.query_text,
+                             "Stored entity match":"; ".join(values) if values else "Not matched"})
+            st.dataframe(pd.DataFrame(rows),hide_index=True)
+            if len(matches)<len(criteria):
+                st.caption("Partial match — some recognised conditions are missing from the stored predictions.")
+        st.markdown("**Extracted entities**")
+        table=doc_entities(engine,did)
+        if not table.empty:
+            st.dataframe(matched_table(table,set(map(tuple,r["matched_pairs"])),LABEL_NAMES),hide_index=True)
+        else:
+            st.caption("No stored NER entities; this result is based on contract content.")
+        st.markdown("**Supporting passages**")
+        for p, passage in r["evidence"]:
+            st.caption(f"Page {p} · Extracted contract text")
+            st.html(f'<p style="overflow-wrap:anywhere;line-height:1.6">{escape(passage)}</p>')
+        if r["matched_terms"]:
+            st.caption("Matched query words: " + ", ".join(r["matched_terms"][:15]))
+        st.button("Open in Contract Library", key=key+"_library", on_click=go_to, args=("Contract Library",did))
+        pdf=find_pdf(info["pdf_path"])
+        if not pdf.is_file():
+            st.warning("PDF not found in the project folder.")
+        elif st.toggle("Browse PDF and highlighted evidence",key=key+"_preview"):
+            pairs=tuple(map(tuple,r["matched_pairs"]))
+            # Restrict literal keyword highlighting to distinctive matched words;
+            # entity spans use the existing offsets wherever available.
+            entity_words={w for _,v in pairs for w in smart_words(v)}
+            terms=tuple(t for t in r["matched_terms"] if t not in entity_words)[:6]
+            ents=entity_offsets(engine,did,ALL,set(),False,pairs,()) if highlight_pdf is not None else ()
+            try:
+                if ents:
+                    pdf_bytes,n_ok,n_failed,_=offset_highlight(DB_PATH,str(pdf),did,ents,preview_pages=())
+                    st.caption(f"{n_ok} entity spans annotated at stored offsets; {n_failed} unavailable. Query keywords are highlighted on the displayed page.")
+                    if n_failed:
+                        terms=tuple(dict.fromkeys((*terms,*(v for _,v in pairs))))
+                    show_pdf(pdf_bytes,key=key,match_pages=r["match_pages"],terms=terms)
+                    if n_ok:
+                        st.download_button("Download entity-highlighted PDF",pdf_bytes,file_name=did+"_highlighted.pdf",mime="application/pdf",key=key+"_download")
+                else:
+                    terms=tuple(dict.fromkeys((*terms,*(v for _,v in pairs))))
+                    show_pdf(str(pdf),key=key,match_pages=r["match_pages"],terms=terms)
+                st.caption("Evidence pages and entity locations are navigation hints; review the source contract to confirm the meaning.")
+            except Exception as exc:
+                st.warning(f"PDF preview unavailable ({type(exc).__name__}). Open the original via Contract Library.")
+
+
 # ------------------------------------------------------------------ upload tab
 def upload_tab():
     st.caption("01  Select PDF   →   02  Extract text / OCR   →   03  Recognise entities   →   04  Save to library")
@@ -420,6 +573,7 @@ def refresh_document_views():
     offset_highlight.clear()
     cached_text_match_pages.clear()
     st.session_state.pop("last", None)
+    st.session_state.pop("smart_last", None)
 
 
 def delete_password():
@@ -527,11 +681,13 @@ def dashboard_tab():
 
     with st.container(border=True, key="doc_surface_quick_actions"):
         st.markdown("**Explore your documents**")
-        st.caption("Find a contract by entity, phrase or a combination of filters, or add a new agreement to the library.")
-        a,b = st.columns(2)
-        a.button("Open Advanced Search", type="primary", use_container_width=True,
+        st.caption("Find a contract by entity, phrase or a natural-language description, or add a new agreement to the library.")
+        a,b,c = st.columns(3)
+        a.button("Smart Search", type="primary", use_container_width=True,
+                 on_click=go_to, args=("Smart Search",), key="overview_smart")
+        b.button("Advanced Search", use_container_width=True,
                  on_click=go_to, args=("Advanced Search",), key="overview_search")
-        b.button("Upload document", use_container_width=True,
+        c.button("Upload document", use_container_width=True,
                  on_click=go_to, args=("Upload Contract",), key="overview_upload")
 
     # Display actual successful uploads only, not arbitrary original CUAD records.
@@ -585,7 +741,9 @@ if not Path(DB_PATH).exists():
 # Render only one active view, keeping model loading and PDF previews lazy.
 view = navigation()
 page_header(view)
-if view == "Advanced Search":
+if view == "Smart Search":
+    smart_tab()
+elif view == "Advanced Search":
     search_tab()
 elif view == "Upload Contract":
     upload_tab()
