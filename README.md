@@ -135,6 +135,14 @@ To enable password-protected document deletion, configure the `DMS_DELETE_PASSWO
 
 The prebuilt SQLite database is included, allowing users to explore the existing contract collection without rebuilding the dataset.
 
+### Windows Extraction Note
+
+The CUAD dataset contains long original filenames that may exceed Windows' default path length restriction when extracted into deeply nested directories.
+
+Extract the source code ZIP into a short directory, such as `C:\Doculens\`, preferably using 7-Zip. Alternatively, extract the archive in a Linux environment or Google Colab.
+
+Do not rename the original dataset files, as their paths are referenced by the dataset manifest and SQLite database.
+
 ## 7. Streamlit Cloud Deployment
 
 The application is deployed using Streamlit Community Cloud.
