@@ -169,7 +169,13 @@ python 04_Prototype/database.py --root . \
     --out 04_Prototype/contracts.db
 ```
 
-The intermediate JSON Lines files are not included in the repository due to their size. They must first be generated through the document processing and NER notebooks.
+### Reproducing the Development Workflow
+
+The original CUAD plain-text files and large intermediate JSON Lines files are excluded from this repository to reduce the submission size.
+
+To reproduce the complete development workflow, download CUAD v1 from its official dataset website, restore the `full_contract_txt` directory under `01_Dataset/raw/CUAD_v1/`, and update the Google Drive paths in the notebooks to match the local project environment.
+
+These additional files are not required to run the submitted Streamlit prototype using the included SQLite database.
 
 Reconstruction is not required for normal prototype operation.
 
