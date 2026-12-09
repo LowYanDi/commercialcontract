@@ -251,6 +251,19 @@ def show_contract_insights(document_id, context):
         if out["ranked_count"] < out["candidate_count"]:
             st.caption("For longer contracts, the candidate pool is evenly sampled across the document before ranking.")
         st.caption("Extractive overview only. Important clauses may be omitted; PDF/OCR text and sentence boundaries may be imperfect. This is not legal advice or a comprehensive review.")
+        if not st.checkbox("Highlight summary sentences in PDF", value=True, key=key+"_highlight"):
+            return None
+        # Use the original page text from the same document identity. Never derive
+        # highlight coordinates from a paraphrase or a different uploaded version.
+        numbers = sorted({s['page'] for s in out['sentences']})
+        placeholders = ','.join('?' for _ in numbers)
+        with closing(sqlite3.connect(DB_PATH)) as con:
+            page_texts = dict(con.execute(
+                f"SELECT p.page_number,p.text FROM pages p JOIN documents d ON p.document_id=d.document_id "
+                f"WHERE d.document_id=? AND d.text_hash=? AND p.page_number IN ({placeholders})",
+                (document_id, text_hash, *numbers)))
+        st.caption("Open the PDF preview below to see the source sentences in light blue. All pages remain browsable.")
+        return {"sentences": out["sentences"], "page_texts": page_texts}
 
 
 # ------------------------------------------------------------------ result rendering
@@ -295,7 +308,7 @@ def render_result(engine, r, rank, label):
             if table_pairs and not table.empty:
                 st.caption("Coral cells indicate matched search or filter entities.")
 
-        show_contract_insights(r["document_id"], "advanced")
+        summary_preview = show_contract_insights(r["document_id"], "advanced")
         if pdf_file.is_file() and st.toggle("Show highlighted PDF pages", key=f"hl_{r['document_id']}"):
             use_offsets = label != TEXT and highlight_pdf is not None and engine.source == "ner_model"
             pairs = r.get("matched_pairs", ())
@@ -314,7 +327,7 @@ def render_result(engine, r, rank, label):
                         DB_PATH, str(pdf_file), r["document_id"], ents, preview_pages=())
                 st.caption(f"Highlighted at the NER offsets: {n_ok} entity span(s)"
                            + (f", {n_failed} could not be located" if n_failed else ""))
-                show_pdf(pdf_bytes, key=key, match_pages=matched_pages)
+                show_pdf(pdf_bytes, key=key, match_pages=matched_pages, summary=summary_preview)
                 if n_ok:
                     st.download_button("Download highlighted PDF", pdf_bytes,
                                        file_name=f"{r['document_id']}_highlighted.pdf", mime="application/pdf",
@@ -327,7 +340,7 @@ def render_result(engine, r, rank, label):
                     pages = cached_text_match_pages(str(pdf_file), terms, file_version)
                 if not pages:
                     st.info("The matched value was not found as literal text in the PDF. You can still browse all pages.")
-                show_pdf(str(pdf_file), key=key, match_pages=pages, terms=terms)
+                show_pdf(str(pdf_file), key=key, match_pages=pages, terms=terms, summary=summary_preview)
 
 
 
@@ -574,7 +587,7 @@ def smart_result(engine, r, rank, criteria, query):
             st.html(f'<p style="overflow-wrap:anywhere;line-height:1.6">{escape(passage)}</p>')
         if r["matched_terms"]:
             st.caption("Matched query words: " + ", ".join(r["matched_terms"][:15]))
-        show_contract_insights(did, key)
+        summary_preview = show_contract_insights(did, key)
         st.button("Open in Contract Library", key=key+"_library", on_click=go_to, args=("Contract Library",did))
         pdf=find_pdf(info["pdf_path"])
         if not pdf.is_file():
@@ -595,12 +608,12 @@ def smart_result(engine, r, rank, criteria, query):
                     pdf_bytes,n_ok,n_failed,_=offset_highlight(DB_PATH,str(pdf),did,ents,preview_pages=())
                     st.caption(f"{n_ok} entity spans annotated at stored offsets; {n_failed} unavailable. Query keywords are highlighted on the displayed page.")
                     verified, evidence = verified_preview_pages(pdf_bytes, terms, r["match_pages"])
-                    show_pdf(pdf_bytes,key=key,match_pages=verified,evidence_pages=evidence,terms=terms)
+                    show_pdf(pdf_bytes,key=key,match_pages=verified,evidence_pages=evidence,terms=terms, summary=summary_preview)
                     if n_ok:
                         st.download_button("Download entity-highlighted PDF",pdf_bytes,file_name=did+"_highlighted.pdf",mime="application/pdf",key=key+"_download")
                 else:
                     verified, evidence = verified_preview_pages(str(pdf), terms, r["match_pages"])
-                    show_pdf(str(pdf),key=key,match_pages=verified,evidence_pages=evidence,terms=terms)
+                    show_pdf(str(pdf),key=key,match_pages=verified,evidence_pages=evidence,terms=terms, summary=summary_preview)
                 st.caption("Match marks a verified highlight on a suggested page; Evidence marks supporting text without a locatable PDF highlight. Literal highlights are preview-only; downloaded entity-highlighted PDFs retain stored-offset annotations.")
             except Exception as exc:
                 st.warning(f"PDF preview unavailable ({type(exc).__name__}). Open the original via Contract Library.")
@@ -673,7 +686,7 @@ def upload_tab():
     st.dataframe(pd.DataFrame([{"Label": LABEL_NAMES.get(e["label"], e["label"]), "Value": e["text"],
                                 "Page": e["page_number"], "Confidence": round(e.get("confidence", 0), 2)}
                                for e in result["entities"]]), hide_index=True)
-    show_contract_insights(result["document_id"], "upload")
+    summary_preview = show_contract_insights(result["document_id"], "upload")
     pdf_file = find_pdf(result["pdf_path"])
     if pdf_file.is_file() and st.toggle("Show PDF preview", value=True, key=f"upload_preview_{result['document_id']}"):
         key = viewer_key("upload", result["document_id"], pdf_file.stat().st_mtime_ns)
@@ -682,12 +695,12 @@ def upload_tab():
             pdf_bytes, n_ok, n_failed, _ = offset_highlight(DB_PATH, str(pdf_file), result["document_id"], ents, preview_pages=())
             st.caption(f"Extracted entities highlighted in the PDF ({n_ok} span(s))"
                        + (f", {n_failed} could not be located" if n_failed else ""))
-            show_pdf(pdf_bytes, key=key, match_pages=tuple(e["page_number"] for e in result["entities"]))
+            show_pdf(pdf_bytes, key=key, match_pages=tuple(e["page_number"] for e in result["entities"]), summary=summary_preview)
             if n_ok:
                 st.download_button("Download highlighted PDF", pdf_bytes,
                                    file_name=f"{result['document_id']}_highlighted.pdf", mime="application/pdf")
         else:
-            show_pdf(str(pdf_file), key=key)
+            show_pdf(str(pdf_file), key=key, summary=summary_preview)
 
 
 # ------------------------------------------------------------------ management and dashboard
@@ -760,7 +773,7 @@ def manage_tab():
         st.warning("No stored NER entities were found for this contract.")
     else:
         st.dataframe(entity_table, hide_index=True)
-    show_contract_insights(selected, "library")
+    summary_preview = show_contract_insights(selected, "library")
     pdf = find_pdf(r["pdf_path"])
     # Only read PDF bytes when a user opens the preview/download section.
     if st.toggle("Show PDF preview and download", key=f"manage_preview_{selected}"):
@@ -770,7 +783,7 @@ def manage_tab():
         if pdf.is_file():
             if original != pdf:
                 st.download_button("Download searchable PDF", pdf.read_bytes(), file_name=pdf.name, mime="application/pdf", key=f"manage_ocr_{selected}")
-            show_pdf(str(pdf), key=viewer_key("library", selected, pdf.stat().st_mtime_ns), dpi=110)
+            show_pdf(str(pdf), key=viewer_key("library", selected, pdf.stat().st_mtime_ns), dpi=110, summary=summary_preview)
     if r["split"] != "uploaded":
         st.caption("Original dataset record — protected from deletion.")
         return

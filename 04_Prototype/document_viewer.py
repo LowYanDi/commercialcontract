@@ -3,6 +3,8 @@ from hashlib import sha256
 
 import pymupdf
 
+SUMMARY_COLOR = (0.42, 0.72, 0.96)  # translucent blue; yellow remains search/entity evidence
+
 MATCH_STYLE = 'background-color: #F7E3DF; color: #23334F; font-weight: 600;'
 
 
@@ -61,6 +63,50 @@ def verified_preview_pages(pdf, terms, candidate_pages):
                 matches.append(number)
         return tuple(matches), tuple(p for p in candidates if p not in matches)
 
+def annotate_summary(doc, summary):
+    """Apply preview-only blue highlights at verified sentence offsets.
+
+    summary contains the selected sentences and their original SQLite page texts.
+    Never guess a location when text/coordinates differ. Return successful counts
+    per page and explicit failures; only successful pages receive a Summary label.
+    Existing annotations are not modified. At most five sentences are expected.
+    """
+    if not summary:
+        return {}, []
+    from highlighting import build_character_map, get_entity_quads
+    by_page = {}
+    for sentence in summary['sentences']:
+        by_page.setdefault(sentence['page'], []).append(sentence)
+    counts, failures = {}, []
+    for number, sentences in by_page.items():
+        try:
+            if not 1 <= number <= len(doc):
+                raise ValueError('Page outside PDF')
+            page = doc[number - 1]
+            text = summary['page_texts'][number]
+            character_map = build_character_map(page, text)
+        except Exception as exc:
+            failures.extend((number, str(exc)) for _ in sentences)
+            continue
+        for sentence in sentences:
+            try:
+                start, end = sentence['start'], sentence['end']
+                if not 0 <= start < end <= len(text) or text[start:end] != sentence['text']:
+                    raise ValueError('Summary offsets do not match stored text')
+                quads = get_entity_quads(character_map, start, end)
+                if not quads:
+                    raise ValueError('No highlight coordinates found')
+                annot = page.add_highlight_annot(quads)
+                annot.set_colors(stroke=SUMMARY_COLOR)
+                annot.set_opacity(0.45)
+                annot.set_info(content='Extractive summary: ' + sentence['text'])
+                annot.update()
+                counts[number] = counts.get(number, 0) + 1
+            except Exception as exc:
+                failures.append((number, str(exc)))
+    return counts, failures
+
+
 def render_page(doc, number, terms=(), dpi=110):
     """Render one page, optionally adding transient literal-text highlights."""
     if not 1 <= number <= len(doc):
@@ -76,11 +122,11 @@ def viewer_key(*parts):
     return sha256(repr(parts).encode('utf-8')).hexdigest()[:20]
 
 
-def show_pdf(pdf, *, key, match_pages=(), evidence_pages=(), terms=(), dpi=110):
+def show_pdf(pdf, *, key, match_pages=(), evidence_pages=(), terms=(), dpi=110, summary=None):
     """Native page selector with Previous/Next; open one PDF and render one page.
 
     pdf is a path or the annotated PDF bytes from the existing offset highlighter.
-    The selector starts at the first match and offers every page in the PDF.
+    The selector starts at the first summary page when enabled, otherwise the first match; every page remains available.
     """
     import streamlit as st
     doc = (pymupdf.open(stream=pdf, filetype='pdf') if isinstance(pdf, bytes)
@@ -93,17 +139,33 @@ def show_pdf(pdf, *, key, match_pages=(), evidence_pages=(), terms=(), dpi=110):
         matches = sorted({int(p) for p in match_pages if 1 <= int(p) <= count})
         match_set = set(matches)
         evidence_set = {int(p) for p in evidence_pages if 1 <= int(p) <= count} - match_set
+        summary_counts, failures = annotate_summary(doc, summary)
+        summary_set = set(summary_counts)
+        # Separate navigation state for the summary overlay: first visit lands on
+        # its first source page; switching it off restores the normal search view.
+        if summary:
+            key = viewer_key(key, 'summary', tuple((s['page'], s['start'], s['end']) for s in summary['sentences']))
         state_key = f'{key}_page'
-        default = matches[0] if matches else min(evidence_set, default=1)
+        default = min(summary_set) if summary_set else matches[0] if matches else min(evidence_set, default=1)
         if st.session_state.get(state_key) not in range(1, count + 1):
             st.session_state[state_key] = default
 
         def move(delta):
             st.session_state[state_key] = max(1, min(count, st.session_state[state_key] + delta))
 
+        def page_label(p):
+            labels = []
+            if p in match_set:
+                labels.append('Match')
+            elif p in evidence_set:
+                labels.append('Evidence')
+            if p in summary_set:
+                labels.append('Summary')
+            return f'Page {p} of {count}' + ''.join(f' · {label}' for label in labels)
+
         prev, selector, nxt = st.columns([1, 3, 1], vertical_alignment='bottom')
         page = selector.selectbox('Page number', list(range(1, count + 1)), key=state_key,
-                                  format_func=lambda p: f'Page {p} of {count}' + (' · Match' if p in match_set else ' · Evidence' if p in evidence_set else ''))
+                                  format_func=page_label)
         prev.button('Previous', key=f'{key}_prev', disabled=page == 1,
                     on_click=move, args=(-1,), width='stretch')
         nxt.button('Next', key=f'{key}_next', disabled=page == count,
@@ -111,13 +173,22 @@ def show_pdf(pdf, *, key, match_pages=(), evidence_pages=(), terms=(), dpi=110):
         if matches:
             st.caption('Matched pages: ' + ', '.join(map(str, matches)))
         if evidence_set:
-            st.caption('Evidence pages (no locatable highlight): ' + ', '.join(map(str, sorted(evidence_set))))
+            st.caption('Evidence pages (no locatable search highlight): ' + ', '.join(map(str, sorted(evidence_set))))
+        if summary_set:
+            st.caption('Summary pages (blue): ' + ', '.join(map(str, sorted(summary_set))))
+            st.caption('Blue = extractive summary · Yellow = search or extracted entities (where shown). Summary overlays are preview-only.')
+        if failures:
+            st.warning(f'{len(failures)} summary sentence(s) could not be located at verified PDF offsets on page(s) '
+                       + ', '.join(map(str, sorted({p for p, _ in failures})))
+                       + '. Their extracted text remains available in Contract Insights.')
         image, hits = render_page(doc, page, terms, dpi)
         caption = f'Page {page} of {count}'
         if page in match_set:
             caption += ' · Matched page'
         elif page in evidence_set:
-            caption += ' · Supporting evidence; no locatable highlight'
+            caption += ' · Supporting evidence; no locatable search highlight'
+        if page in summary_set:
+            caption += f' · {summary_counts[page]} summary sentence(s) highlighted'
         if terms and hits:
             caption += f' · {hits} text highlight(s)'
         st.image(image, caption=caption)
