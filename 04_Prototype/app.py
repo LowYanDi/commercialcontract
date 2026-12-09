@@ -58,10 +58,12 @@ LABEL_NAMES = {
     "RENEWAL_TERM": "Renewal term",
 }
 HINTS = {
+    ALL: "e.g. supply agreement, Siemens, California, or 2020",
+    TEXT: "e.g. confidentiality, governing law, termination notice",
     "AGREEMENT_TYPE": "e.g. supply agreement, product supply contract",
-    "CONTRACT_PARTY": "e.g. a company name",
+    "CONTRACT_PARTY": "e.g. a company name (e.g. Acme Corp, Siemens)",
     "AGREEMENT_DATE": "e.g. 3/15/2020, 15 March 2020 or just 2020",
-    "JURISDICTION": "e.g. Nevada, state of New York",
+    "JURISDICTION": "e.g. Nevada, Delaware, state of New York",
     "EFFECTIVE_DATE": "e.g. 2019 or 1/1/2019",
     "EXPIRATION_DATE": "e.g. 2025 or perpetual",
     "RENEWAL_TERM": "e.g. 1 year",
@@ -398,24 +400,47 @@ def search_tab():
     has_uploads = engine.con.execute("SELECT 1 FROM documents WHERE split = 'uploaded' LIMIT 1").fetchone()
     splits = ["all", "development", "evaluation"] + (["uploaded"] if has_uploads else [])
 
-    with st.form("search_form"):
+    with st.container(border=True):
         c1, c2, c3 = st.columns([2, 4, 2])
-        label = c1.selectbox("Search by", labels + [ALL, TEXT], format_func=lambda x: LABEL_NAMES[x])
-        query = c2.text_input("Search query", placeholder="e.g. product supply contract", key="advanced_query")
-        split = c3.selectbox("Contracts", splits)
+        label = c1.selectbox(
+            "Search by",
+            labels + [ALL, TEXT],
+            format_func=lambda x: LABEL_NAMES[x],
+            key="advanced_label",
+        )
+        query = c2.text_input(
+            "Search query",
+            placeholder=HINTS.get(label, "Enter search query..."),
+            key="advanced_query",
+        )
+        split = c3.selectbox("Contracts", splits, key="advanced_split")
         with st.expander("Additional entity filters (optional, all must match)"):
             filters = []
             for i in range(2):
                 a, b = st.columns([2, 3])
-                flabel = a.selectbox(f"Filter {i+1} category", [None] + labels, format_func=lambda x: LABEL_NAMES[x] if x else "None", key=f"filter_label_{i}")
-                fvalue = b.text_input(f"Filter {i+1} value", key=f"filter_value_{i}")
+                flabel = a.selectbox(
+                    f"Filter {i+1} category",
+                    [None] + labels,
+                    format_func=lambda x: LABEL_NAMES[x] if x else "None",
+                    key=f"filter_label_{i}",
+                )
+                fvalue = b.text_input(
+                    f"Filter {i+1} value",
+                    placeholder=HINTS.get(flabel, "") if flabel else "",
+                    key=f"filter_value_{i}",
+                )
                 if flabel and fvalue.strip():
                     filters.append((flabel, fvalue))
-        result_limit = st.selectbox("Maximum results to show", [5,10,15,20,25,30,35,40,45,50,"All"], index=2, key="advanced_limit")
+        result_limit = st.selectbox(
+            "Maximum results to show",
+            [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, "All"],
+            index=2,
+            key="advanced_limit",
+        )
         max_docs = None if result_limit == "All" else result_limit
         a, b = st.columns(2)
-        submitted = a.form_submit_button("Search", type="primary", width="stretch")
-        b.form_submit_button("Clear search", on_click=clear_search, args=("advanced",), width="stretch")
+        submitted = a.button("Search", type="primary", width="stretch", key="advanced_search_submit")
+        b.button("Clear search", on_click=clear_search, args=("advanced",), width="stretch", key="advanced_search_clear")
     st.caption("Hints: " + "  |  ".join(f"{LABEL_NAMES[k]}: {HINTS[k]}" for k in labels))
 
     if submitted:
@@ -827,13 +852,46 @@ def dashboard_tab():
     with st.container(border=True, key="doc_surface_quick_actions"):
         st.markdown("**Explore your documents**")
         st.caption("Find a contract by entity, phrase or a natural-language description, or add a new agreement to the library.")
-        a,b,c = st.columns(3)
-        a.button("Smart Search", type="primary", use_container_width=True,
-                 on_click=go_to, args=("Smart Search",), key="overview_smart")
-        b.button("Advanced Search", use_container_width=True,
-                 on_click=go_to, args=("Advanced Search",), key="overview_search")
-        c.button("Upload document", use_container_width=True,
-                 on_click=go_to, args=("Upload Contract",), key="overview_upload")
+
+        SMART_INFO = (
+            "Describe the contract in plain English (e.g. parties, dates, jurisdiction, or topic). "
+            "Smart Search automatically detects criteria, searches contract text, and ranks results using keyword + MiniLM semantic similarity."
+        )
+        ADV_INFO = (
+            "Search a specific entity category (agreement type, party, date, or jurisdiction), all categories, or full text—"
+            "with exact matching, semantic fallback for similar values, and optional multi-entity filters."
+        )
+
+        a, b, c = st.columns(3)
+        with a:
+            st.button(
+                "Smart Search",
+                type="primary",
+                use_container_width=True,
+                on_click=go_to,
+                args=("Smart Search",),
+                key="overview_smart",
+                help=SMART_INFO,
+            )
+            st.caption("What is Smart Search?", help=SMART_INFO)
+        with b:
+            st.button(
+                "Advanced Search",
+                use_container_width=True,
+                on_click=go_to,
+                args=("Advanced Search",),
+                key="overview_search",
+                help=ADV_INFO,
+            )
+            st.caption("What is Advanced Search?", help=ADV_INFO)
+        with c:
+            st.button(
+                "Upload document",
+                use_container_width=True,
+                on_click=go_to,
+                args=("Upload Contract",),
+                key="overview_upload",
+            )
 
     # Display actual successful uploads only, not arbitrary original CUAD records.
     with st.container(border=True, key="doc_surface_recent"):
