@@ -6,18 +6,19 @@ import streamlit as st
 ASSETS = Path(__file__).resolve().parent / 'assets'
 INK = '#23334F'
 CORAL = '#E58E7D'
-PAGES = ('Overview', 'Advanced Search', 'Upload Contract', 'Contract Library')
+PAGES = ('Overview', 'Smart Search', 'Advanced Search', 'Upload Contract', 'Contract Library')
 LEGACY_PAGES = {'Dashboard': 'Overview', 'Search contracts': 'Advanced Search',
                 'Upload a contract': 'Upload Contract', 'Manage contracts': 'Contract Library'}
 PAGE_COPY = {
     'Overview': ('Document intelligence', 'See beyond the text. Discover what matters.'),
+    'Smart Search': ('Smart contract search', 'Describe the agreement you need in natural language and explore the supporting evidence.'),
     'Advanced Search': ('Discover contracts', 'Search extracted entities, explore similar values or find phrases across your documents.'),
     'Upload Contract': ('Upload a contract', 'Extract, recognise and organise information from digital and scanned PDFs.'),
     'Contract Library': ('Contract library', 'Browse the collection, inspect extracted entities and manage uploaded documents.'),
 }
-ICONS = {'Overview': 'dashboard', 'Advanced Search': 'search',
+ICONS = {'Overview': 'dashboard', 'Smart Search': 'auto_awesome', 'Advanced Search': 'search',
          'Upload Contract': 'upload_file', 'Contract Library': 'folder_open'}
-NAV_KEYS = {'Overview': 'overview', 'Advanced Search': 'search',
+NAV_KEYS = {'Overview': 'overview', 'Smart Search': 'smart', 'Advanced Search': 'search',
             'Upload Contract': 'upload', 'Contract Library': 'library'}
 
 # Native widgets retain accessibility and keyboard interaction. CSS is cosmetic;
