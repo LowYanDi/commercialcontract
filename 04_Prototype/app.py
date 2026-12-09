@@ -395,9 +395,9 @@ def smart_tab():
                                 format_func=lambda x: {"all":"All contracts","development":"Development","evaluation":"Evaluation","uploaded":"Uploaded contracts"}[x])
             limit = b.selectbox("Results to show", [5,10,20,"All"], key="smart_limit")
             with st.expander("Search options"):
-                strict = st.checkbox("Match all identified entities", value=False, key="smart_strict",
+                strict = st.checkbox("Must match all identified entities", value=False, key="smart_strict",
                                      help="Exclude contracts missing any recognised agreement type, party, agreement date or jurisdiction. Other descriptive terms are ranked, not enforced.")
-                semantic = st.checkbox("Rank by contextual meaning", value=True, key="smart_semantic",
+                semantic = st.checkbox("Use semantic similarity", value=True, key="smart_semantic",
                                        help="Use MiniLM to reorder the top 20 candidates by passage similarity. Remaining results retain entity and keyword ranking. Turn off for faster search.")
             a, b = st.columns(2)
             submitted = a.form_submit_button("Find contracts", type="primary", width="stretch")
