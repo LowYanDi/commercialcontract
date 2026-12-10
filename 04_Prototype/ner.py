@@ -50,19 +50,42 @@ AGREEMENT_DISCLAIMER = re.compile(
 
 
 def _mask_agreement_disclaimers(text: str) -> str:
-    """Hide disclaimer lines from title inference without shifting offsets."""
-    return "".join(
-        re.sub(r'[^\r\n]', ' ', line)
-        if AGREEMENT_DISCLAIMER.search(line) else line
-        for line in text.splitlines(keepends=True)
+    """Mask notice spans, not entire OCR lines, preserving page offsets."""
+    return AGREEMENT_DISCLAIMER.sub(
+        lambda m: re.sub(r"[^\r\n]", " ", m.group()), text
     )
+
+
+_TITLE_TERM = re.compile(r"\b" + CONTRACT_TITLE_WORDS + r"\b", re.I)
+_TITLE_PROSE = re.compile(
+    r"\b(?:for\s+convenience|for\s+cause|entered\s+into|"
+    r"governed\s+by|shall|must|may|expires?|terminat(?:e|es|ed|ion)\s+"
+    r"(?:of|this|the)|is\s+(?:made|dated|effective)|hereby|herein|hereunder)\b",
+    re.I,
+)
+# Capture a specific title after “This”, not the generic “this Agreement”.
+_PREAMBLE_TITLE = re.compile(
+    r"\bthis\s+((?:[A-Za-z][A-Za-z0-9'’&/\-]*\s+){1,10}?"
+    + CONTRACT_TITLE_WORDS + r"(?:\s+(?:AGREEMENT|CONTRACT))?)\b", re.I
+)
 
 
 def _valid_agreement_candidate(text: str) -> bool:
+    value = re.sub(r"\s+", " ", text).strip(" \t.,;:\"'“”")
     return bool(
-        re.search(r'\b' + CONTRACT_TITLE_WORDS + r'\b', text, re.I)
-        and not AGREEMENT_DISCLAIMER.search(text)
+        _TITLE_TERM.search(value)
+        and not AGREEMENT_DISCLAIMER.search(value)
+        and not _TITLE_PROSE.search(value)
+        and not _TITLE_TERM.fullmatch(value)
+        and not re.match(r"^(?:this|the|either|each|such|said|under|exhibit|section|article|page)\b|^\d+[.)]", value, re.I)
+        and 2 <= len(value.split()) <= 14
+        and len(value) <= 110
     )
+
+
+def _title_case_like(value: str) -> bool:
+    words = re.findall(r"[A-Za-z]+", value)
+    return bool(words) and sum(w[0].isupper() for w in words) / len(words) >= 0.6
 
 
 PARTY_STOPWORDS = {
@@ -283,62 +306,60 @@ class ContractNER:
         return [self.model.predict_entities(t, labels, threshold=threshold) for t in texts]
 
     def extract_agreement_type(self, doc_chunks: Sequence[dict]) -> List[dict]:
-        head_chunks = [c for c in doc_chunks if (c["page_number"] == 1 and c.get("chunk_number", 1) <= 2)]
+        head_chunks = [c for c in doc_chunks if c["page_number"] == 1 and c.get("chunk_number", 1) <= 2]
         if not head_chunks:
             head_chunks = list(doc_chunks[:2])
         candidates = []
 
+        def add(ch, start, end, score):
+            span = ch["text"][start:end]
+            if _valid_agreement_candidate(span):
+                ent = _make_entity(ch, start, end, "AGREEMENT_TYPE", score)
+                if ent:
+                    candidates.append((score, ent["page_number"], ent["start"], ent))
+
         for ch in head_chunks:
-            raw_txt = _mask_agreement_disclaimers(ch["text"])
+            raw = ch["text"]
+            flat = clean_1to1(_mask_agreement_disclaimers(raw))
+            # A short, standalone heading near the beginning is strong evidence.
             pos = 0
-            for line in raw_txt.splitlines(keepends=True):
-                line_clean = clean_1to1(line).strip()
-                if 5 <= len(line_clean) <= 110 and _valid_agreement_candidate(line_clean):
-                    if not re.match(r'^(?:exhibit|section|article|table\s+of\s+contents|page|\d+\.)\b', line_clean, re.I):
-                        if not line_clean.endswith('.') and len(line_clean.split()) <= 14:
-                            alpha_cnt = sum(1 for c in line_clean if c.isalpha())
-                            upper_ratio = sum(1 for c in line_clean if c.isupper()) / max(1, alpha_cnt)
-                            score = 0.92 if upper_ratio > 0.6 else 0.80
-                            if pos < 300:
-                                score += 0.05
-                            m = re.search(re.escape(line_clean), clean_1to1(line))
-                            if m:
-                                ent = _make_entity(ch, pos + m.start(), pos + m.end(), "AGREEMENT_TYPE", score)
-                                if ent:
-                                    candidates.append((score, pos, ent))
+            for line in raw.splitlines(keepends=True):
+                title = clean_1to1(line).strip()
+                absolute = ch["start_char"] + pos
+                if (absolute < 450 and _valid_agreement_candidate(title)
+                        and not title.endswith('.') and _title_case_like(title)):
+                    start = len(line) - len(line.lstrip())
+                    add(ch, pos + start, pos + start + len(title), 0.97 if absolute < 300 else 0.91)
                 pos += len(line)
 
-            flat_txt = clean_1to1(raw_txt)
-            m_this = re.search(
-                r'\b(?:THIS|This)\s+([A-Z][A-Za-z0-9\-\/&,\s]{2,95}?\b' + CONTRACT_TITLE_WORDS + r')\b',
-                flat_txt,
-            )
-            if m_this:
-                span_txt = m_this.group(1)
-                if len(span_txt.split()) <= 14 and _valid_agreement_candidate(span_txt):
-                    ent = _make_entity(ch, m_this.start(1), m_this.end(1), "AGREEMENT_TYPE", 0.90)
-                    if ent:
-                        candidates.append((0.90, m_this.start(1), ent))
+            # Works even when OCR has flattened all line breaks.
+            for m in _PREAMBLE_TITLE.finditer(flat):
+                if ch["start_char"] + m.start() > 900:
+                    continue
+                title = m.group(1)
+                # Require a specific descriptor, and reject sentence-like matches.
+                if re.search(r"\b(?:is|was|are|were|will|shall|may|by|between|among|under|of\s+this)\b", title, re.I):
+                    continue
+                if not _title_case_like(title):
+                    continue
+                add(ch, m.start(1), m.end(1), 0.95)
 
         if candidates:
-            candidates.sort(key=lambda x: (-x[0], x[1]))
-            return [candidates[0][2]]
+            return [min(candidates, key=lambda x: (-x[0], x[1], x[2]))[3]]
 
+        # Restrict model fallback to the document header, not later clauses.
         if head_chunks:
-            flat0 = clean_1to1(_mask_agreement_disclaimers(head_chunks[0]["text"]))
-            ents = self._infer_batch([flat0], ["legal agreement title", "contract name"], threshold=0.35)[0]
-            ents = [
-                e for e in ents
-                if _valid_agreement_candidate(e["text"])
-                and _valid_agreement_candidate(flat0[e["start"]:e["end"]])
-                and not AGREEMENT_DISCLAIMER.search(head_chunks[0]["text"][e["start"]:e["end"]])
-            ]
-            if ents:
-                best = max(ents, key=lambda e: e["score"])
-                ent = _make_entity(head_chunks[0], best["start"], best["end"], "AGREEMENT_TYPE", best["score"])
-                if ent:
-                    return [ent]
-        return []
+            ch = head_chunks[0]
+            flat = clean_1to1(_mask_agreement_disclaimers(ch["text"]))[:450]
+            preds = self._infer_batch([flat], ["legal agreement title", "contract name"], threshold=0.35)
+            for e in (preds[0] if preds else []):
+                start, end = e["start"], e["end"]
+                if not 0 <= start < end <= len(flat):
+                    continue
+                span = ch["text"][start:end]
+                if _valid_agreement_candidate(span) and _title_case_like(span):
+                    add(ch, start, end, float(e["score"]))
+        return [min(candidates, key=lambda x: (-x[0], x[1], x[2]))[3]] if candidates else []
 
     def extract_parties(self, doc_chunks: Sequence[dict]) -> List[dict]:
         p1_chunks = [c for c in doc_chunks if c["page_number"] == 1]
@@ -609,4 +630,3 @@ def extract_entities(document_or_chunks, document_id: Optional[str] = None) -> d
     if isinstance(document_or_chunks, dict) and "pages" in document_or_chunks:
         return engine.extract_from_document(document_or_chunks)
     return engine.extract_from_chunks(document_or_chunks, document_id=document_id)
-    
