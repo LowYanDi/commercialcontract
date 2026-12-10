@@ -38,6 +38,33 @@ CONTRACT_TITLE_WORDS = (
     r'CHARTER|ARRANGEMENT|DEED|PLAN|UNDERTAKING|COVENANT)'
 )
 
+# Explicit document notices are not agreement titles. Keep genuine titles such
+# as "Draft Supply Agreement" and "Confidentiality Agreement" eligible.
+AGREEMENT_DISCLAIMER = re.compile(
+    r'\b(?:test\s+fixture|not\s+(?:an?\s+)?(?:executed|binding|signed)\s+(?:agreement|contract)|'
+    r'(?:fictional|sample)\s+(?:agreement|contract)\s+for\s+(?:software\s+)?testing(?:\s+only)?|'
+    r'synthetic\s+test\s+document|sample\s+document|draft\s+only|'
+    r'for\s+(?:software\s+)?testing\s+only|not\s+for\s+(?:execution|signature))\b',
+    re.IGNORECASE,
+)
+
+
+def _mask_agreement_disclaimers(text: str) -> str:
+    """Hide disclaimer lines from title inference without shifting offsets."""
+    return "".join(
+        re.sub(r'[^\r\n]', ' ', line)
+        if AGREEMENT_DISCLAIMER.search(line) else line
+        for line in text.splitlines(keepends=True)
+    )
+
+
+def _valid_agreement_candidate(text: str) -> bool:
+    return bool(
+        re.search(r'\b' + CONTRACT_TITLE_WORDS + r'\b', text, re.I)
+        and not AGREEMENT_DISCLAIMER.search(text)
+    )
+
+
 PARTY_STOPWORDS = {
     "company", "corporation", "corp", "inc", "llc", "ltd", "limited", "party", "parties",
     "agreement", "contract", "licensor", "licensee", "seller", "buyer", "purchaser",
@@ -262,11 +289,11 @@ class ContractNER:
         candidates = []
 
         for ch in head_chunks:
-            raw_txt = ch["text"]
+            raw_txt = _mask_agreement_disclaimers(ch["text"])
             pos = 0
             for line in raw_txt.splitlines(keepends=True):
                 line_clean = clean_1to1(line).strip()
-                if 5 <= len(line_clean) <= 110 and re.search(CONTRACT_TITLE_WORDS, line_clean, re.I):
+                if 5 <= len(line_clean) <= 110 and _valid_agreement_candidate(line_clean):
                     if not re.match(r'^(?:exhibit|section|article|table\s+of\s+contents|page|\d+\.)\b', line_clean, re.I):
                         if not line_clean.endswith('.') and len(line_clean.split()) <= 14:
                             alpha_cnt = sum(1 for c in line_clean if c.isalpha())
@@ -288,7 +315,7 @@ class ContractNER:
             )
             if m_this:
                 span_txt = m_this.group(1)
-                if len(span_txt.split()) <= 14:
+                if len(span_txt.split()) <= 14 and _valid_agreement_candidate(span_txt):
                     ent = _make_entity(ch, m_this.start(1), m_this.end(1), "AGREEMENT_TYPE", 0.90)
                     if ent:
                         candidates.append((0.90, m_this.start(1), ent))
@@ -298,9 +325,14 @@ class ContractNER:
             return [candidates[0][2]]
 
         if head_chunks:
-            flat0 = clean_1to1(head_chunks[0]["text"])
+            flat0 = clean_1to1(_mask_agreement_disclaimers(head_chunks[0]["text"]))
             ents = self._infer_batch([flat0], ["legal agreement title", "contract name"], threshold=0.35)[0]
-            ents = [e for e in ents if re.search(CONTRACT_TITLE_WORDS, e["text"], re.I)]
+            ents = [
+                e for e in ents
+                if _valid_agreement_candidate(e["text"])
+                and _valid_agreement_candidate(flat0[e["start"]:e["end"]])
+                and not AGREEMENT_DISCLAIMER.search(head_chunks[0]["text"][e["start"]:e["end"]])
+            ]
             if ents:
                 best = max(ents, key=lambda e: e["score"])
                 ent = _make_entity(head_chunks[0], best["start"], best["end"], "AGREEMENT_TYPE", best["score"])
@@ -577,3 +609,4 @@ def extract_entities(document_or_chunks, document_id: Optional[str] = None) -> d
     if isinstance(document_or_chunks, dict) and "pages" in document_or_chunks:
         return engine.extract_from_document(document_or_chunks)
     return engine.extract_from_chunks(document_or_chunks, document_id=document_id)
+    
